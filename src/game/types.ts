@@ -266,6 +266,13 @@ export interface HudSnapshot {
   world: WorldSelection;
   worldShiftCountdown: number;
   nightFactor: number;
+  dayPhaseLabel?: 'Dawn' | 'Day' | 'Dusk' | 'Night';
+  rpmRatio?: number;
+  gear?: number;
+  cockpitVibX?: number;
+  cockpitVibY?: number;
+  cockpitPitchDeg?: number;
+  cockpitRollDeg?: number;
   terrainsVisited: number;
   stageName: string;
   stageRound: number;

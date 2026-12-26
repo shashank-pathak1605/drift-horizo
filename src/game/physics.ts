@@ -78,6 +78,7 @@ export interface StepPhysicsParams {
   weather: WeatherDef;
   curveScale: number;
   unlimitedNitro: boolean;
+  strictLaneBounds?: boolean;
   dt: number;
 }
 
@@ -89,6 +90,7 @@ export function stepPlayerPhysics({
   weather,
   curveScale,
   unlimitedNitro,
+  strictLaneBounds = false,
   dt,
 }: StepPhysicsParams): void {
   const safeDt = Math.min(Math.max(dt, 0), 0.05);
@@ -111,15 +113,17 @@ export function stepPlayerPhysics({
   }
 
   // Grip combines bike tires, road surface, and weather condition
-  const offRoad = Math.abs(state.laneOffset) > ROAD_HALF_WIDTH - 0.35;
+  const laneEdgeLimit = strictLaneBounds ? ROAD_HALF_WIDTH - 0.58 : MAX_LATERAL_OFFSET;
+  const offRoadThreshold = strictLaneBounds ? ROAD_HALF_WIDTH - 0.92 : ROAD_HALF_WIDTH - 0.35;
+  const offRoad = Math.abs(state.laneOffset) > offRoadThreshold;
   state.offRoad = offRoad;
   const combinedGrip = Math.min(
     1.25,
-    Math.max(0.55, stats.grip * road.grip * weather.gripMult * (offRoad ? 0.78 : 1.0)),
+    Math.max(0.55, stats.grip * road.grip * weather.gripMult * (offRoad ? 0.72 : 1.0)),
   );
 
   // Longitudinal speed (auto-throttle keeps simple Left/Right + Space controls exhilarating)
-  const offRoadSpeedPenalty = offRoad ? 0.78 : 1.0;
+  const offRoadSpeedPenalty = offRoad ? (strictLaneBounds ? 0.68 : 0.78) : 1.0;
   const curveDrag = 1 - Math.min(0.14, Math.abs(roadCurvature(state.distance, curveScale)) * 3.5);
   const targetMaxSpeed =
     stats.topSpeed *
@@ -154,11 +158,12 @@ export function stepPlayerPhysics({
   state.lateralVel = dampValue(state.lateralVel, targetLatVel + curveForce * 0.3, latResponse, safeDt);
   state.laneOffset += state.lateralVel * safeDt;
 
-  // Soft shoulder cushion so riders never clip or hit instant death walls
-  if (Math.abs(state.laneOffset) > MAX_LATERAL_OFFSET) {
-    state.laneOffset = Math.sign(state.laneOffset) * MAX_LATERAL_OFFSET;
-    state.lateralVel *= -0.22;
-    state.speed = Math.max(10, state.speed * 0.96);
+  // Hard paved-lane guardrail clamp in racing modes (blocks driving off-lane to dodge hazards)
+  if (Math.abs(state.laneOffset) > laneEdgeLimit) {
+    state.laneOffset = Math.sign(state.laneOffset) * laneEdgeLimit;
+    state.lateralVel *= strictLaneBounds ? -0.32 : -0.22;
+    state.speed = Math.max(10, state.speed * (strictLaneBounds ? 0.92 : 0.96));
+    state.offRoad = true;
   }
 
   // Forward travel

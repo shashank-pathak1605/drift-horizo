@@ -20,6 +20,7 @@ import {
   getUpgradeCost,
   getWeather,
 } from './game/catalog';
+import { UiSoundKind } from './game/audio';
 import { HorizonDriftEngine } from './game/engine';
 import { addLeaderboardScore, loadSaveData, persistSaveData } from './game/storage';
 import {
@@ -90,6 +91,10 @@ export default function App() {
     setToast(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(''), 2600);
+  }, []);
+
+  const playUi = useCallback((kind: UiSoundKind) => {
+    engineRef.current?.playUi(kind);
   }, []);
 
   const updateSave = useCallback((updater: (prev: SaveData) => SaveData) => {
@@ -388,6 +393,7 @@ export default function App() {
           onOpenGarage={handleOpenGarage}
           onOpenWorld={() => setDrawer('world')}
           onOpenLeaderboard={() => setDrawer('leaderboard')}
+          onUiSound={playUi}
         />
       )}
 
@@ -407,6 +413,7 @@ export default function App() {
               endlessPool,
             });
           }}
+          onUiSound={playUi}
         />
       )}
 
@@ -420,6 +427,7 @@ export default function App() {
           onUpdateColor={handleUpdateColor}
           onUpgradePart={handleUpgradePart}
           onRotatePreview={() => engineRef.current?.rotateGarage(0.85)}
+          onUiSound={playUi}
         />
       )}
 
@@ -428,6 +436,7 @@ export default function App() {
           world={world}
           onChange={handleWorldChange}
           onClose={handleCloseDrawer}
+          onUiSound={playUi}
         />
       )}
 
@@ -436,6 +445,7 @@ export default function App() {
           saveData={saveData}
           onUpdateRiderName={(name) => updateSave((prev) => ({ ...prev, riderName: name }))}
           onClose={handleCloseDrawer}
+          onUiSound={playUi}
         />
       )}
 
@@ -468,6 +478,7 @@ export default function App() {
           }
           onSaveEndless={hud.mode === 'endless' ? handleSaveEndlessRun : undefined}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
+          onUiSound={playUi}
         />
       )}
 
@@ -477,6 +488,7 @@ export default function App() {
           hud={finishHud}
           onNextOrRetry={handleNextOrRetry}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
+          onUiSound={playUi}
         />
       )}
 

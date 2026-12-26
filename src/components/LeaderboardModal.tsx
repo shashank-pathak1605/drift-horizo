@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Trophy, X } from 'lucide-react';
+import { UiSoundKind } from '../game/audio';
 import { getTerrain } from '../game/catalog';
 import { formatDistanceKm, formatTimeClock } from '../game/physics';
 import { SaveData } from '../game/types';
@@ -8,31 +9,37 @@ interface LeaderboardModalProps {
   saveData: SaveData;
   onUpdateRiderName: (name: string) => void;
   onClose: () => void;
+  onUiSound?: (kind: UiSoundKind) => void;
 }
 
-export function LeaderboardModal({ saveData, onUpdateRiderName, onClose }: LeaderboardModalProps) {
+export function LeaderboardModal({ saveData, onUpdateRiderName, onClose, onUiSound }: LeaderboardModalProps) {
   const [nameInput, setNameInput] = useState(saveData.riderName);
   const timeTrialList = Object.entries(saveData.timeTrialRecords);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center p-4">
-      <div className="pointer-events-auto cozy-scroll hud-surface-warm max-h-[86vh] w-full max-w-[540px] overflow-y-auto rounded-2xl p-6">
-        <div className="mb-4 flex items-start justify-between">
+      <div className="pointer-events-auto cozy-scroll hud-surface-warm max-h-[86vh] w-full max-w-[548px] overflow-y-auto rounded-xl p-0">
+        <div className="motorsport-header flex items-start justify-between border-b border-white/10 px-6 py-4">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5f0e6]">Records & Leaderboard</h2>
-            <p className="text-xs text-[#b7b0a0]">
+            <h2 className="font-display text-2xl font-bold text-[#f4efe6]">Records & Leaderboard</h2>
+            <p className="text-xs text-[#a8a397]">
               Championship {saveData.championshipPoints} pts · {saveData.championshipWins} wins
             </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('back');
+              onClose();
+            }}
             aria-label="Close records"
-            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-[#f5f0e6] hover:bg-white/15"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-[#f4efe6] transition hover:bg-white/15"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
+        <div className="p-6">
 
         {/* Rider Name */}
         <div className="mb-5 flex items-center gap-2">
@@ -50,8 +57,12 @@ export function LeaderboardModal({ saveData, onUpdateRiderName, onClose }: Leade
           />
           <button
             type="button"
-            onClick={() => onUpdateRiderName(nameInput.trim() || 'Rider')}
-            className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-[#f5f0e6] hover:bg-white/18"
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('confirm');
+              onUpdateRiderName(nameInput.trim() || 'Rider');
+            }}
+            className="rounded-md bg-[#e07a3f] px-3.5 py-1.5 text-xs font-bold text-[#111716] transition hover:brightness-110"
           >
             Save
           </button>
@@ -110,6 +121,7 @@ export function LeaderboardModal({ saveData, onUpdateRiderName, onClose }: Leade
               ))}
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>

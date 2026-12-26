@@ -10,6 +10,7 @@ export interface BikeRig {
   scarfSegments: THREE.Mesh[];
   nitroFlames: THREE.Mesh[];
   headlightCone: THREE.Mesh;
+  headlightSpot: THREE.SpotLight;
   headlightLensMat: THREE.MeshStandardMaterial;
   taillightMat: THREE.MeshStandardMaterial;
   setFirstPersonMode: (fpv: boolean) => void;
@@ -387,6 +388,13 @@ export function createBikeRig(
   headlightCone.rotation.x = -0.2;
   frontFork.add(headlightCone);
 
+  // Real physical headlight beam SpotLight illuminating asphalt & hazards at dusk/night/fog
+  const headlightSpot = new THREE.SpotLight(0xffe2ad, 0, 56, 0.56, 0.62, 1.35);
+  headlightSpot.position.set(0, 0.24, -0.32);
+  headlightSpot.target.position.set(0, -1.65, -26);
+  frontFork.add(headlightSpot);
+  frontFork.add(headlightSpot.target);
+
   // Main Engine Block & Frame Cradle
   const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.66), chassisMat);
   engineBlock.position.set(0, wr + 0.2, 0.02);
@@ -594,6 +602,7 @@ export function createBikeRig(
     scarfSegments,
     nitroFlames,
     headlightCone,
+    headlightSpot,
     headlightLensMat,
     taillightMat,
     setFirstPersonMode: (fpv: boolean) => {
@@ -601,7 +610,7 @@ export function createBikeRig(
       gloveGroup.visible = fpv;
       shadowPlane.visible = !fpv;
     },
-    getCockpitEyeLocal: (target: THREE.Vector3) => target.set(0, wr + 1.32, 0.02),
+    getCockpitEyeLocal: (target: THREE.Vector3) => target.set(0, wr + 1.28, -0.06),
     applyColors: (colors: BikeColors) => {
       primaryMat.color.set(colors.primary);
       accentMat.color.set(colors.accent);
@@ -638,10 +647,11 @@ export function createBikeRig(
         }
       }
 
-      // Dynamic headlamp & taillight intensity for dusk/monsoon/winter/fog
-      headlightLensMat.emissiveIntensity = lightsOn ? 2.1 : 0.65;
-      (headlightCone.material as THREE.MeshBasicMaterial).opacity = lightsOn ? 0.055 : 0.0;
-      taillightMat.emissiveIntensity = nitroActive ? 2.3 : lightsOn ? 1.55 : 0.95;
+      // Dynamic headlamp & taillight intensity for dusk/monsoon/winter/fog + real beam illumination
+      headlightLensMat.emissiveIntensity = lightsOn ? 2.6 : 0.65;
+      (headlightCone.material as THREE.MeshBasicMaterial).opacity = lightsOn ? 0.065 : 0.0;
+      headlightSpot.intensity = lightsOn ? 38.0 : 0.0;
+      taillightMat.emissiveIntensity = nitroActive ? 2.5 : lightsOn ? 1.75 : 0.95;
     },
     dispose: () => {
       root.traverse((obj) => {

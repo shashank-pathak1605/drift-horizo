@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, RotateCcw, X } from 'lucide-react';
+import { UiSoundKind } from '../game/audio';
 import { ROADS, SEASONS, TERRAINS, WEATHERS, createDefaultEndlessPool } from '../game/catalog';
 import {
   getRoadPreviewUrl,
@@ -14,6 +15,7 @@ interface EndlessCustomModalProps {
   onChange: (next: EndlessCustomPool) => void;
   onClose: () => void;
   onApplyAndStart: () => void;
+  onUiSound?: (kind: UiSoundKind) => void;
 }
 
 type TabKey = 'terrains' | 'roads' | 'seasons' | 'weather';
@@ -31,6 +33,7 @@ export function EndlessCustomModal({
   onChange,
   onClose,
   onApplyAndStart,
+  onUiSound,
 }: EndlessCustomModalProps) {
   const [tab, setTab] = useState<TabKey>('terrains');
 
@@ -72,18 +75,22 @@ export function EndlessCustomModal({
     <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#0d1210]/72 p-4 sm:p-6">
       <div className="hud-surface-warm flex max-h-[88vh] w-full max-w-[780px] flex-col overflow-hidden rounded-2xl border border-white/12 shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-white/10 px-6 pt-5 pb-4">
+        <div className="motorsport-header flex items-start justify-between border-b border-white/10 px-6 pt-5 pb-4">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5f0e6]">Customize Endless Run</h2>
-            <p className="mt-0.5 text-xs text-[#b7b0a0]">
+            <h2 className="font-display text-2xl font-bold text-[#f4efe6]">Customize Endless Run</h2>
+            <p className="mt-0.5 text-xs text-[#a8a397]">
               Pick the biomes, roads, seasons, and weather included in your Endless rotation
             </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('back');
+              onClose();
+            }}
             aria-label="Close customize endless modal"
-            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-[#f5f0e6] transition hover:bg-white/16"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-[#f4efe6] transition hover:bg-white/16"
           >
             <X className="h-4 w-4" />
           </button>
@@ -337,15 +344,23 @@ export function EndlessCustomModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-xl bg-white/8 px-4 py-2 text-xs font-semibold text-[#f5f0e6] transition hover:bg-white/16"
+              onMouseEnter={() => onUiSound?.('hover')}
+              onClick={() => {
+                onUiSound?.('back');
+                onClose();
+              }}
+              className="rounded-md bg-white/8 px-4 py-2 text-xs font-semibold text-[#f4efe6] transition hover:bg-white/16"
             >
               Done
             </button>
             <button
               type="button"
-              onClick={onApplyAndStart}
-              className="rounded-xl bg-[#f5f0e6] px-5 py-2 text-xs font-bold text-[#141a17] transition hover:bg-white"
+              onMouseEnter={() => onUiSound?.('hover')}
+              onClick={() => {
+                onUiSound?.('start');
+                onApplyAndStart();
+              }}
+              className="launch-btn bg-[#f4efe6] px-6 py-2 text-xs font-extrabold uppercase tracking-wider text-[#101615] transition hover:bg-white"
             >
               Start Custom Ride
             </button>

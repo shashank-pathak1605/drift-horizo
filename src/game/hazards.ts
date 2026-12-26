@@ -18,19 +18,20 @@ export function generateRaceHazards(
   if (raceDistanceMeters <= 120) return hazards;
 
   const rng = createRng(seed * 7919 + Math.round(difficulty.hazardDensityMult * 1000));
-  const safeStart = 36;
-  const safeEnd = Math.max(safeStart + 20, raceDistanceMeters - 45);
-  const baseSpacing = 40 / Math.max(0.4, difficulty.hazardDensityMult);
+  const safeStart = 42;
+  const safeEnd = Math.max(safeStart + 20, raceDistanceMeters - 55);
+  // Generous readable spacing that scales cleanly without overwhelming Unfair difficulty
+  const baseSpacing = 52 / Math.max(0.45, difficulty.hazardDensityMult);
 
   let s = safeStart + rng() * 14;
   let id = 1;
   while (s < safeEnd) {
     const roll = rng();
     const kind: HazardKind = roll < 0.38 ? 'pothole' : roll < 0.7 ? 'oil' : 'puddle';
-    const radiusX = kind === 'pothole' ? 1.05 : kind === 'oil' ? 1.35 : 1.55;
-    const radiusZ = kind === 'pothole' ? 1.25 : kind === 'oil' ? 2.4 : 2.6;
-    // Keep hazard well inside road edges and guarantee a clear weaving line
-    const maxOffset = Math.max(0.8, ROAD_HALF_WIDTH - radiusX - 0.55);
+    const radiusX = kind === 'pothole' ? 1.12 : kind === 'oil' ? 1.42 : 1.58;
+    const radiusZ = kind === 'pothole' ? 1.3 : kind === 'oil' ? 2.45 : 2.65;
+    // Spread hazards across the full rideable lane (including outer edges) so riders must weave inside the lane
+    const maxOffset = Math.max(1.0, ROAD_HALF_WIDTH - radiusX * 0.62 - 0.35);
     const laneOffset = (rng() * 2 - 1) * maxOffset;
 
     hazards.push({
@@ -43,24 +44,24 @@ export function generateRaceHazards(
       triggered: false,
     });
 
-    // Occasionally place a staggered secondary hazard on harder difficulties (always leaving a clean gap!)
-    let nextMinS = s + baseSpacing * (0.72 + rng() * 0.58);
-    if (difficulty.hazardDensityMult >= 1.35 && rng() < 0.32 && s + 18 < safeEnd) {
+    // Occasional staggered follow-up on harder difficulties — kept well spaced & always dodgeable inside the lane
+    let nextMinS = s + baseSpacing * (0.82 + rng() * 0.56);
+    if (difficulty.hazardDensityMult >= 1.25 && rng() < 0.2 && s + 26 < safeEnd) {
       const oppSide = laneOffset >= 0 ? -1 : 1;
       const altKind: HazardKind = rng() < 0.5 ? 'oil' : 'pothole';
-      const altRx = altKind === 'pothole' ? 1.0 : 1.25;
-      const altDist = s + 13 + rng() * 6;
-      const altOffset = oppSide * Math.min(maxOffset, 1.35 + rng() * (maxOffset * 0.55));
+      const altRx = altKind === 'pothole' ? 1.05 : 1.28;
+      const altDist = s + 20 + rng() * 7;
+      const altOffset = oppSide * Math.min(maxOffset, 1.45 + rng() * (maxOffset * 0.45));
       hazards.push({
         id: id++,
         kind: altKind,
         distance: altDist,
         laneOffset: altOffset,
         radiusX: altRx,
-        radiusZ: altKind === 'pothole' ? 1.2 : 2.1,
+        radiusZ: altKind === 'pothole' ? 1.25 : 2.2,
         triggered: false,
       });
-      nextMinS = Math.max(nextMinS, altDist + 11 + rng() * 4);
+      nextMinS = Math.max(nextMinS, altDist + 18 + rng() * 6);
     }
 
     s = nextMinS;

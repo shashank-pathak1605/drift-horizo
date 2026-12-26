@@ -1,4 +1,5 @@
 import { Maximize2, Minimize2, Volume2, VolumeX } from 'lucide-react';
+import { UiSoundKind } from '../game/audio';
 import { getRoad, getSeason, getTerrain, getWeather } from '../game/catalog';
 import { formatDistanceKm, formatTimeClock } from '../game/physics';
 import { HudSnapshot } from '../game/types';
@@ -13,6 +14,7 @@ interface PauseModalProps {
   onRestart: () => void;
   onSaveEndless?: () => void;
   onReturnTitle: () => void;
+  onUiSound?: (kind: UiSoundKind) => void;
 }
 
 export function PauseModal({
@@ -25,6 +27,7 @@ export function PauseModal({
   onRestart,
   onSaveEndless,
   onReturnTitle,
+  onUiSound,
 }: PauseModalProps) {
   const terrain = getTerrain(hud.world.terrainId);
   const road = getRoad(hud.world.roadId);
@@ -62,31 +65,47 @@ export function PauseModal({
         <div className="space-y-2.5">
           <button
             type="button"
-            onClick={onResume}
-            className="w-full rounded-xl bg-[#f5f0e6] py-2.5 text-sm font-bold text-[#18211d] hover:bg-white"
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('confirm');
+              onResume();
+            }}
+            className="launch-btn w-full bg-[#f4efe6] py-2.5 text-sm font-extrabold uppercase tracking-wider text-[#101615] transition hover:bg-white"
           >
             Resume
           </button>
           {onSaveEndless && (
             <button
               type="button"
-              onClick={onSaveEndless}
-              className="w-full rounded-xl bg-[#4ea892] py-2.5 text-sm font-semibold text-[#121916] hover:brightness-110"
+              onMouseEnter={() => onUiSound?.('hover')}
+              onClick={() => {
+                onUiSound?.('confirm');
+                onSaveEndless();
+              }}
+              className="w-full rounded-md bg-[#4ea892] py-2.5 text-sm font-bold text-[#0f1615] transition hover:brightness-110"
             >
               Save Ride to Leaderboard
             </button>
           )}
           <button
             type="button"
-            onClick={onRestart}
-            className="w-full rounded-xl bg-white/10 py-2.5 text-sm font-medium text-[#f5f0e6] hover:bg-white/16"
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('start');
+              onRestart();
+            }}
+            className="w-full rounded-md bg-white/10 py-2.5 text-sm font-semibold text-[#f4efe6] transition hover:bg-white/16"
           >
             Restart
           </button>
           <button
             type="button"
-            onClick={onReturnTitle}
-            className="w-full rounded-xl bg-transparent py-2 text-xs font-medium text-[#b7b0a0] hover:text-[#f5f0e6]"
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('back');
+              onReturnTitle();
+            }}
+            className="w-full rounded-md bg-transparent py-2 text-xs font-semibold uppercase tracking-wider text-[#a8a397] transition hover:text-[#f4efe6]"
           >
             Return to Title
           </button>
@@ -104,9 +123,10 @@ interface FinishModalProps {
   hud: HudSnapshot;
   onNextOrRetry: () => void;
   onReturnTitle: () => void;
+  onUiSound?: (kind: UiSoundKind) => void;
 }
 
-export function FinishModal({ hud, onNextOrRetry, onReturnTitle }: FinishModalProps) {
+export function FinishModal({ hud, onNextOrRetry, onReturnTitle, onUiSound }: FinishModalProps) {
   const res = hud.finishResult;
   if (!res) return null;
 
@@ -184,15 +204,23 @@ export function FinishModal({ hud, onNextOrRetry, onReturnTitle }: FinishModalPr
           <button
             type="button"
             data-start="true"
-            onClick={onNextOrRetry}
-            className="flex-1 rounded-xl bg-[#f5f0e6] py-3 text-sm font-bold text-[#18211d] hover:bg-white"
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('start');
+              onNextOrRetry();
+            }}
+            className="launch-btn flex-1 bg-[#f4efe6] py-3 text-sm font-extrabold uppercase tracking-wider text-[#101615] transition hover:bg-white"
           >
             {hasNextStage ? `Next Race (${hud.stageRound + 1}/${hud.totalRounds})` : 'Ride Again'}
           </button>
           <button
             type="button"
-            onClick={onReturnTitle}
-            className="rounded-xl bg-white/10 px-4 py-3 text-sm font-medium text-[#f5f0e6] hover:bg-white/18"
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('back');
+              onReturnTitle();
+            }}
+            className="rounded-md bg-white/10 px-5 py-3 text-sm font-semibold text-[#f4efe6] transition hover:bg-white/18"
           >
             Title
           </button>

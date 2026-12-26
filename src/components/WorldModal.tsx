@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
+import { UiSoundKind } from '../game/audio';
 import { ROADS, SEASONS, TERRAINS, WEATHERS } from '../game/catalog';
 import {
   getRoadPreviewUrl,
@@ -13,11 +14,12 @@ interface WorldModalProps {
   world: WorldSelection;
   onChange: (next: WorldSelection) => void;
   onClose: () => void;
+  onUiSound?: (kind: UiSoundKind) => void;
 }
 
 type TabKey = 'terrains' | 'roads' | 'seasons' | 'weather';
 
-export function WorldModal({ world, onChange, onClose }: WorldModalProps) {
+export function WorldModal({ world, onChange, onClose, onUiSound }: WorldModalProps) {
   const [tab, setTab] = useState<TabKey>('terrains');
 
   const terrainPreviews = useMemo(
@@ -39,24 +41,29 @@ export function WorldModal({ world, onChange, onClose }: WorldModalProps) {
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-end p-4 sm:p-8">
-      <div className="pointer-events-auto cozy-scroll hud-surface-warm max-h-[86vh] w-full max-w-[490px] overflow-y-auto rounded-2xl p-6">
-        <div className="mb-4 flex items-start justify-between">
+      <div className="pointer-events-auto cozy-scroll hud-surface-warm max-h-[86vh] w-full max-w-[500px] overflow-y-auto rounded-xl p-0">
+        <div className="motorsport-header flex items-start justify-between border-b border-white/10 px-6 py-4">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5f0e6]">World Selector</h2>
-            <p className="text-xs text-[#b7b0a0]">Preview live behind this panel</p>
+            <h2 className="font-display text-2xl font-bold text-[#f4efe6]">World Selector</h2>
+            <p className="text-xs text-[#a8a397]">Preview live scenery behind this panel</p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('back');
+              onClose();
+            }}
             aria-label="Close world selector"
-            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-[#f5f0e6] hover:bg-white/15"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-[#f4efe6] transition hover:bg-white/15"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
+        <div className="p-6">
         {/* Tab Bar */}
-        <div className="mb-4 grid grid-cols-4 gap-1 rounded-xl bg-white/6 p-1">
+        <div className="mb-4 grid grid-cols-4 gap-1 rounded-lg bg-white/6 p-1">
           {(
             [
               ['terrains', `Terrains (${TERRAINS.length})`],
@@ -68,9 +75,13 @@ export function WorldModal({ world, onChange, onClose }: WorldModalProps) {
             <button
               key={key}
               type="button"
-              onClick={() => setTab(key)}
-              className={`rounded-lg py-1.5 text-[11px] font-medium transition whitespace-nowrap ${
-                tab === key ? 'bg-[#e07a3f] text-[#141a17]' : 'text-[#c9c2b2] hover:text-[#f5f0e6]'
+              onMouseEnter={() => onUiSound?.('hover')}
+              onClick={() => {
+                onUiSound?.('click');
+                setTab(key);
+              }}
+              className={`rounded-md py-1.5 text-[11px] font-semibold transition whitespace-nowrap ${
+                tab === key ? 'bg-[#e07a3f] text-[#111716]' : 'text-[#c9c2b2] hover:text-[#f4efe6]'
               }`}
             >
               {label}
@@ -86,7 +97,11 @@ export function WorldModal({ world, onChange, onClose }: WorldModalProps) {
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => onChange({ ...world, terrainId: t.id })}
+                  onMouseEnter={() => onUiSound?.('hover')}
+                  onClick={() => {
+                    onUiSound?.('confirm');
+                    onChange({ ...world, terrainId: t.id });
+                  }}
                   className={`group overflow-hidden rounded-xl border text-left transition ${
                     active ? 'border-[#e07a3f] bg-[#e07a3f]/16' : 'border-white/10 bg-white/4 hover:bg-white/8'
                   }`}
@@ -116,7 +131,11 @@ export function WorldModal({ world, onChange, onClose }: WorldModalProps) {
                 <button
                   key={r.id}
                   type="button"
-                  onClick={() => onChange({ ...world, roadId: r.id })}
+                  onMouseEnter={() => onUiSound?.('hover')}
+                  onClick={() => {
+                    onUiSound?.('confirm');
+                    onChange({ ...world, roadId: r.id });
+                  }}
                   className={`group overflow-hidden rounded-xl border text-left transition ${
                     active ? 'border-[#e07a3f] bg-[#e07a3f]/16' : 'border-white/10 bg-white/4 hover:bg-white/8'
                   }`}
@@ -151,7 +170,11 @@ export function WorldModal({ world, onChange, onClose }: WorldModalProps) {
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => onChange({ ...world, seasonId: s.id })}
+                  onMouseEnter={() => onUiSound?.('hover')}
+                  onClick={() => {
+                    onUiSound?.('confirm');
+                    onChange({ ...world, seasonId: s.id });
+                  }}
                   className={`group overflow-hidden rounded-xl border text-left transition ${
                     active ? 'border-[#e07a3f] bg-[#e07a3f]/16' : 'border-white/10 bg-white/4 hover:bg-white/8'
                   }`}
@@ -181,7 +204,11 @@ export function WorldModal({ world, onChange, onClose }: WorldModalProps) {
                 <button
                   key={w.id}
                   type="button"
-                  onClick={() => onChange({ ...world, weatherId: w.id })}
+                  onMouseEnter={() => onUiSound?.('hover')}
+                  onClick={() => {
+                    onUiSound?.('confirm');
+                    onChange({ ...world, weatherId: w.id });
+                  }}
                   className={`group overflow-hidden rounded-xl border text-left transition ${
                     active ? 'border-[#e07a3f] bg-[#e07a3f]/16' : 'border-white/10 bg-white/4 hover:bg-white/8'
                   }`}
@@ -207,6 +234,7 @@ export function WorldModal({ world, onChange, onClose }: WorldModalProps) {
             })}
           </div>
         )}
+        </div>
       </div>
     </div>
   );

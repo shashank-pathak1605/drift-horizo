@@ -1,4 +1,5 @@
 import { Lock, RotateCw, X } from 'lucide-react';
+import { UiSoundKind } from '../game/audio';
 import {
   BIKES,
   MAX_UPGRADE_LEVEL,
@@ -21,6 +22,7 @@ interface GarageModalProps {
   onUpdateColor: (bikeId: string, field: keyof BikeColors, hex: string) => void;
   onUpgradePart: (bikeId: string, key: UpgradeKey) => void;
   onRotatePreview: () => void;
+  onUiSound?: (kind: UiSoundKind) => void;
 }
 
 const UPGRADE_KEYS: UpgradeKey[] = ['engine', 'tires', 'nitro', 'aero'];
@@ -41,6 +43,7 @@ export function GarageModal({
   onUpdateColor,
   onUpgradePart,
   onRotatePreview,
+  onUiSound,
 }: GarageModalProps) {
   const isEndless = mode === 'endless';
   const bike = getBike(saveData.selectedBikeId);
@@ -63,31 +66,40 @@ export function GarageModal({
       {/* Transparent left area lets user admire live spinning 3D motorcycle */}
       <button
         type="button"
-        onClick={onRotatePreview}
+        onMouseEnter={() => onUiSound?.('hover')}
+        onClick={() => {
+          onUiSound?.('click');
+          onRotatePreview();
+        }}
         aria-label="Rotate bike preview"
-        className="pointer-events-auto absolute bottom-6 left-6 hud-surface flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-medium text-[#f5f0e6] transition hover:border-[#e07a3f]/60"
+        className="pointer-events-auto absolute bottom-6 left-6 hud-surface flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#f4efe6] transition hover:border-[#e07a3f]/65"
       >
         <RotateCw className="h-3.5 w-3.5 text-[#e07a3f]" />
         <span>Rotate Bike</span>
       </button>
 
-      <div className="pointer-events-auto cozy-scroll hud-surface-warm max-h-[88vh] w-full max-w-[440px] overflow-y-auto rounded-2xl p-6">
-        <div className="mb-4 flex items-start justify-between">
+      <div className="pointer-events-auto cozy-scroll hud-surface-warm max-h-[88vh] w-full max-w-[448px] overflow-y-auto rounded-xl p-0">
+        <div className="motorsport-header flex items-start justify-between border-b border-white/10 px-6 py-4">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5f0e6]">Bike Garage</h2>
-            <p className="text-xs text-[#b7b0a0]">
-              {isEndless ? 'Endless mode · All bikes unlocked at max stats' : `Credits: ${saveData.credits} cr`}
+            <h2 className="font-display text-2xl font-bold text-[#f4efe6]">Bike Garage</h2>
+            <p className="text-xs text-[#a8a397]">
+              {isEndless ? 'Endless mode · All bikes unlocked at max stats' : `Credits: ${saveData.credits} CR`}
             </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onMouseEnter={() => onUiSound?.('hover')}
+            onClick={() => {
+              onUiSound?.('back');
+              onClose();
+            }}
             aria-label="Close garage"
-            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-[#f5f0e6] hover:bg-white/15"
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-[#f4efe6] transition hover:bg-white/15"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
+        <div className="p-6">
 
         {/* Bike Selector */}
         <div className="mb-5 grid grid-cols-2 gap-2">
@@ -114,9 +126,13 @@ export function GarageModal({
                 {owned ? (
                   <button
                     type="button"
-                    onClick={() => onSelectBike(b.id)}
-                    className={`mt-2.5 w-full rounded-lg py-1.5 text-xs font-semibold transition ${
-                      active ? 'bg-[#e07a3f] text-[#141a17]' : 'bg-white/10 text-[#f5f0e6] hover:bg-white/18'
+                    onMouseEnter={() => onUiSound?.('hover')}
+                    onClick={() => {
+                      onUiSound?.('confirm');
+                      onSelectBike(b.id);
+                    }}
+                    className={`mt-2.5 w-full rounded-md py-1.5 text-xs font-bold uppercase tracking-wider transition ${
+                      active ? 'bg-[#e07a3f] text-[#111716]' : 'bg-white/10 text-[#f4efe6] hover:bg-white/18'
                     }`}
                   >
                     {active ? 'Selected' : 'Select'}
@@ -125,10 +141,14 @@ export function GarageModal({
                   <button
                     type="button"
                     disabled={saveData.credits < b.price}
-                    onClick={() => onBuyBike(b.id)}
-                    className="mt-2.5 w-full rounded-lg bg-[#4ea892] py-1.5 text-xs font-semibold text-[#121916] transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-[#8c877c]"
+                    onMouseEnter={() => onUiSound?.('hover')}
+                    onClick={() => {
+                      onUiSound?.('unlock');
+                      onBuyBike(b.id);
+                    }}
+                    className="mt-2.5 w-full rounded-md bg-[#4ea892] py-1.5 text-xs font-bold text-[#0f1615] transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-[#8c877c]"
                   >
-                    Unlock · {b.price} cr
+                    Unlock · {b.price} CR
                   </button>
                 )}
               </div>
@@ -182,7 +202,11 @@ export function GarageModal({
                             type="button"
                             title={sw.name}
                             aria-label={`${field.label} color ${sw.name}`}
-                            onClick={() => onUpdateColor(bike.id, field.key, sw.hex)}
+                            onMouseEnter={() => onUiSound?.('hover')}
+                            onClick={() => {
+                              onUiSound?.('click');
+                              onUpdateColor(bike.id, field.key, sw.hex);
+                            }}
                             className={`h-6 w-6 rounded-full border-2 transition ${
                               selected ? 'scale-110 border-[#f5f0e6]' : 'border-white/20 hover:scale-105'
                             }`}
@@ -216,10 +240,14 @@ export function GarageModal({
                       <button
                         type="button"
                         disabled={isMax || saveData.credits < cost}
-                        onClick={() => onUpgradePart(bike.id, key)}
-                        className="shrink-0 rounded-lg bg-[#e07a3f] px-3 py-1.5 text-xs font-semibold text-[#141a17] transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-[#8c877c] whitespace-nowrap"
+                        onMouseEnter={() => onUiSound?.('hover')}
+                        onClick={() => {
+                          onUiSound?.('upgrade');
+                          onUpgradePart(bike.id, key);
+                        }}
+                        className="shrink-0 rounded-md bg-[#e07a3f] px-3 py-1.5 text-xs font-bold text-[#111716] transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-[#8c877c] whitespace-nowrap"
                       >
-                        {isMax ? 'Maxed' : `${cost} cr`}
+                        {isMax ? 'Maxed' : `${cost} CR`}
                       </button>
                     </div>
                   );
@@ -228,6 +256,7 @@ export function GarageModal({
             </div>
           </>
         )}
+        </div>
       </div>
     </div>
   );
