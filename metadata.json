@@ -1,0 +1,6 @@
+{
+  "name": "Horizon Drift",
+  "description": "A cozy 3D motorcycle racing game featuring 16 terrains, 8 road surfaces, 6 seasons, 4 weather conditions, Endless roaming with leaderboard, Competitive championships, and Time Trials.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
