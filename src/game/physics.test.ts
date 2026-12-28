@@ -127,6 +127,29 @@ test('soft shoulder cushions lateral position inside bounds', () => {
   assert.ok(Math.abs(state.laneOffset) <= MAX_LATERAL_OFFSET + 0.001);
 });
 
+test('competitive lane guardrail clamps rider inside the playable road and reports impact', () => {
+  const stats = BIKES[0].maxStats;
+  const state = createInitialPlayerState(stats);
+  let hitCount = 0;
+  const strictLimit = 4.8;
+  for (let i = 0; i < 80; i++) {
+    const res = stepPlayerPhysics({
+      state,
+      input: { ...neutralInput, left: true },
+      stats,
+      road: ROADS[0],
+      weather: WEATHERS[0],
+      curveScale: 0,
+      unlimitedNitro: true,
+      dt: 0.03,
+      maxLateralOffset: strictLimit,
+    });
+    if (res.hitBoundary) hitCount++;
+  }
+  assert.ok(Math.abs(state.laneOffset) <= strictLimit + 0.001);
+  assert.ok(hitCount > 0, 'expected boundary impact when steering hard into guardrail');
+});
+
 test('road profile is continuous and finite', () => {
   const x1 = roadCenterX(100, 1);
   const x2 = roadCenterX(100.1, 1);

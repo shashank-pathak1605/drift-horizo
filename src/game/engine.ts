@@ -17,22 +17,53 @@ import {
   computeEffectiveStats,
   getBike,
   getDefaultColorsForBike,
+  getDefaultCustomization,
   getDefaultUpgrades,
   getDifficulty,
   getRoad,
   getSeason,
   getTerrain,
+  getTireCompound,
   getTimeTrialMedal,
   getTimeTrialTargets,
   getWeather,
 } from './catalog';
 import { EngineAudio, UiSoundKind } from './audio';
 import { BikeRig, createBikeRig } from './bikeModel';
+import {
+  CHECKPOINT_FRACTIONS,
+  computeGhostDeltaSec,
+  computeSlipstreamFactor,
+  computeTunnelFactor,
+  computeWheeliePitch,
+  detectHazardNearMisses,
+  detectRivalNearMisses,
+  getCheckpointSectorReached,
+  getTimePresetPhase,
+  getTunnelRangeForIndex,
+  sampleGhostAtTime,
+  TUNNEL_LENGTH,
+} from './gameplay';
 import { checkHazardCollision, generateRaceHazards } from './hazards';
+import {
+  SCENIC_TOUR_STOPS,
+  evaluateNewRouteStamps,
+  getLandmarkForTerrain,
+  pickRandomRivalOffset,
+} from './landmarks';
+import {
+  TerrainLandmarkRig,
+  createDeerSilhouette,
+  createHorizonSilhouetteRing,
+  createRainCurtain,
+  createSunshaftCone,
+  createTerrainLandmark,
+} from './landmarks3d';
 import {
   PlayerPhysicsState,
   computeStandings,
   createInitialPlayerState,
+  formatTimeClock,
   roadCenterX,
   roadElevationY,
   roadSlopeY,
@@ -54,46 +85,69 @@ import {
 import {
   AiRacerState,
   BikeColors,
+  BikeCustomization,
+  CheckpointSplit,
+  ComboEvent,
   DifficultyId,
   EndlessCustomPool,
+  EndlessTimePreset,
+  EndlessWeatherPreset,
   GameMode,
+  GhostSample,
   HazardKind,
   HudSnapshot,
   InputState,
+  JournalEvent,
+  PhotoModeState,
+  RadioStationId,
   RoadHazard,
   SaveData,
   ScreenState,
+  TerrainLandmarkKind,
   TerrainPropKind,
+  TireCompoundId,
   WorldSelection,
 } from './types';
 import {
+  createBirdGeometry,
   createFinishGantry,
   createGuidepostGeometry,
+  createOverheadSign,
+  createStreetLampParts,
+  createTunnelSegment,
   getBiomePropDefinition,
   getRoadsideFloraGeometry,
+  TunnelInstance,
 } from './worldBuilder';
 
-const ROAD_SEGMENTS = 84;
-const ROAD_LOOKBACK = 22;
-const ROAD_LOOKAHEAD = 265;
-const TERRAIN_SIDE_VERTS = 14;
-const TERRAIN_HALF_SPAN = 145;
-const PROP_COUNT = 140;
-const PROP_SPACING = 3.4;
-const FLORA_COUNT = 112;
-const FLORA_SPACING = 2.4;
-const GUARDRAIL_COUNT = 96;
-const GUARDRAIL_SPACING = 5.4;
+const ROAD_SEGMENTS = 88;
+const ROAD_LOOKBACK = 20;
+const ROAD_LOOKAHEAD = 250;
+const TERRAIN_SIDE_VERTS = 10;
+const TERRAIN_HALF_SPAN = 112;
+const PROP_COUNT = 124;
+const PROP_SPACING = 3.8;
+const FLORA_COUNT = 96;
+const FLORA_SPACING = 2.6;
 const HAZARD_MESH_POOL = 28;
 const WIND_STREAK_COUNT = 44;
 const WEATHER_PARTICLE_COUNT = 320;
 const DUST_PARTICLE_COUNT = 48;
-const STAR_COUNT = 320;
+const STAR_COUNT = 260;
+
+export interface JournalDiscoveryPayload {
+  terrainId?: string;
+  roadId?: string;
+  landmarkKind?: TerrainLandmarkKind;
+  newStamps?: string[];
+  event?: JournalEvent;
+}
 
 export interface GameEngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onScreenStateChange: (state: ScreenState) => void;
   onRaceFinished: (snapshot: HudSnapshot) => void;
+  onJournalDiscovery?: (payload: JournalDiscoveryPayload) => void;
 }
 
 interface RivalRigEntry {
@@ -116,13 +170,13 @@ export class HorizonDriftEngine {
 
   private sunLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
+  private headlampSpot: THREE.SpotLight;
+  private headlampTarget: THREE.Object3D;
   private hemiLight: THREE.HemisphereLight;
   private fog: THREE.FogExp2;
 
   private skyMesh: THREE.Mesh;
   private skyShaderMat: THREE.ShaderMaterial;
-  private mountainRingMesh: THREE.Mesh;
-  private mountainShaderMat: THREE.ShaderMaterial;
   private sunDiscMesh: THREE.Mesh;
   private sunDiscMat: THREE.MeshBasicMaterial;
   private moonDiscMesh: THREE.Mesh;
@@ -146,6 +200,9 @@ export class HorizonDriftEngine {
 
   private reflectionRT: THREE.WebGLRenderTarget;
   private reflectCamera: THREE.PerspectiveCamera;
+  private mirrorRT: THREE.WebGLRenderTarget;
+  private mirrorCamera: THREE.PerspectiveCamera;
+  private mirrorFrameCounter = 0;
   private reflectBiasMatrix = new THREE.Matrix4().set(
     0.5, 0.0, 0.0, 0.5,
     0.0, 0.5, 0.0, 0.5,
@@ -164,9 +221,8 @@ export class HorizonDriftEngine {
   private terrainMesh: THREE.Mesh;
 
   private waterMesh: THREE.Mesh;
-  private waterShaderMat: THREE.ShaderMaterial;
+  private waterMat: THREE.MeshStandardMaterial;
   private waterOpacity = 0;
-  private blendWaterFactor = 0;
 
   private trunkMesh: THREE.InstancedMesh;
   private canopyMesh: THREE.InstancedMesh;
@@ -175,14 +231,46 @@ export class HorizonDriftEngine {
   private propSlotAssignments: Float32Array;
   private propCurrentKind: TerrainPropKind = 'pine';
   private propTargetKind: TerrainPropKind = 'pine';
-  private propTransitionWave = 1; // 0..1 smooth staggered biome transition
-  private propSwappedAt = 0;
+  private propScaleTransition = 1; // smoothly shrinks to 0 on biome swap then grows back to 1
 
   private floraMesh: THREE.InstancedMesh;
   private floraMat: THREE.MeshStandardMaterial;
   private postMesh: THREE.InstancedMesh;
-  private guardrailMesh: THREE.InstancedMesh;
-  private guardrailMat: THREE.MeshStandardMaterial;
+  private railMesh: THREE.InstancedMesh;
+
+  // Richer world elements: 16 bespoke terrain landmarks, horizon ring, wildlife, fireflies, wake petals, sunshafts, rain curtain, tunnel, overhead sign, lamps, birds
+  private terrainLandmarkCache = new Map<TerrainLandmarkKind, TerrainLandmarkRig>();
+  private activeLandmarkKind: TerrainLandmarkKind | null = null;
+  private activeLandmarkName = '';
+  private horizonRing: THREE.Mesh;
+  private horizonRingMat: THREE.MeshBasicMaterial;
+  private deerGroup: THREE.Group[] = [];
+  private deerData: Array<{ s: number; side: number; lat: number; phase: number; speed: number }> = [];
+  private fireflyPoints: THREE.Points;
+  private fireflyGeo: THREE.BufferGeometry;
+  private fireflyMat: THREE.PointsMaterial;
+  private fireflyPos: Float32Array;
+  private wakePoints: THREE.Points;
+  private wakeGeo: THREE.BufferGeometry;
+  private wakeMat: THREE.PointsMaterial;
+  private wakePos: Float32Array;
+  private wakeVel: Float32Array;
+  private sunshaftCone: THREE.Mesh;
+  private sunshaftMat: THREE.ShaderMaterial;
+  private sunshaftOpacity = 0;
+  private rainCurtain: THREE.Mesh;
+  private rainCurtainMat: THREE.MeshBasicMaterial;
+  private lightningFlash = 0;
+  private lightningCooldown = 14;
+  private tunnelInstance: TunnelInstance;
+  private activeTunnelIdx = -1;
+  private overheadSign: { group: THREE.Group; updateLabel: (t: string, s: string) => void };
+  private lastSignTerrainId = '';
+  private lampPoleMesh: THREE.InstancedMesh;
+  private lampBulbMesh: THREE.InstancedMesh;
+  private lampBulbMat: THREE.MeshStandardMaterial;
+  private birdMesh: THREE.InstancedMesh;
+  private birdData: Float32Array;
 
   private hazardTextures: Record<HazardKind, THREE.CanvasTexture>;
   private hazardMaterials: Record<HazardKind, THREE.MeshBasicMaterial>;
@@ -198,6 +286,7 @@ export class HorizonDriftEngine {
   private finishGantry: THREE.Group;
   private contactShadowTex: THREE.CanvasTexture;
   private playerRig: BikeRig;
+  private ghostRig: BikeRig | null = null;
   private currentBikeId = '';
   private rivalRigs: RivalRigEntry[] = [];
 
@@ -239,7 +328,6 @@ export class HorizonDriftEngine {
 
   private dayTime = 0.42; // starts in crisp cozy late-morning sun
   private currentNightFactor = 0;
-  private currentDayPhaseLabel: 'Dawn' | 'Day' | 'Dusk' | 'Night' = 'Day';
   private blendCloudCover = 0.36;
 
   private audio = new EngineAudio();
@@ -251,6 +339,8 @@ export class HorizonDriftEngine {
   private garageOrbitAngle = 0.72;
   private world: WorldSelection = { ...DEFAULT_WORLD };
   private endlessPool: EndlessCustomPool | undefined = undefined;
+  private endlessTimePreset: EndlessTimePreset = 'auto';
+  private endlessWeatherPreset: EndlessWeatherPreset = 'auto';
   private difficultyId: DifficultyId = 'normal';
   private worldTimers: IndependentWorldTimers = createIndependentWorldTimers();
   private saveData: SaveData;
@@ -266,17 +356,66 @@ export class HorizonDriftEngine {
   private simTime = 0;
   private hudEmitAccum = 0;
 
-  // Ultra-realistic FPV cockpit dynamics (2nd-order suspension spring, multi-harmonic jitter, hazard feedback)
+  // Gameplay depth state (tunnels, wheelies, drafting, near-miss combos, checkpoints, ghost replay, photo mode)
+  private inTunnelFactor = 0;
+  private slipstreamFactor = 0;
+  private slipstreamWasActive = false;
+  private nearMissCount = 0;
+  private comboCount = 0;
+  private comboCreditsEarned = 0;
+  private cleanRunFlag = true;
+  private passedHazardIds = new Set<number>();
+  private rivalMissCooldown = new Map<string, number>();
+  private checkpointCount = 0;
+  private lastCheckpoint: CheckpointSplit | null = null;
+  private lastComboEvent: ComboEvent | null = null;
+  private comboSeq = 0;
+  private ghostPlaybackSamples: GhostSample[] = [];
+  private ghostRecordSamples: GhostSample[] = [];
+  private ghostRecordAccum = 0;
+  private ghostDeltaSec: number | null = null;
+  private wheeliePitch = 0;
+  private prevSpeed = 0;
+  private scenicTourActive = false;
+  private scenicTourIdx = 0;
+  private scenicTourTimer = 0;
+  private cruiseControlActive = false;
+  private cruiseSpeedMs = 34;
+  private tireCompound: TireCompoundId = 'balanced';
+  private discoveredLandmarksSet = new Set<string>();
+  private discoveredTerrainsSet = new Set<string>();
+  private discoveredRoadsSet = new Set<string>();
+  private earnedStampsSet = new Set<string>();
+  private lastJournalEvent: JournalEvent | null = null;
+  private journalSeq = 0;
+  private journalEventTimer = 0;
+  private stampCheckAccum = 0;
+  private photoMode: PhotoModeState = {
+    active: false,
+    yawDeg: 34,
+    pitchDeg: 14,
+    distance: 4.5,
+    fov: 50,
+    blur: 0,
+    lighting: 'live',
+    hideUi: false,
+  };
+  private savedPhotoCamPos = new THREE.Vector3();
+  private savedPhotoCamQuat = new THREE.Quaternion();
+  private savedPhotoFov = 64;
+  private savedPhotoSunIntensity = 2.3;
+  private savedPhotoSunColor = new THREE.Color();
+  private savedPhotoHemiIntensity = 0.85;
+  private savedPhotoFogColor = new THREE.Color();
+  private savedPhotoExposure = 0.94;
+
+  // Ultra-realistic FPV cockpit dynamics (suspension jolt, damped camera shake, boundary scrape, hazard feedback)
   private fpvJoltPitch = 0;
-  private fpvJoltPitchVel = 0;
   private fpvJoltRoll = 0;
-  private fpvJoltRollVel = 0;
   private fpvShake = 0;
-  private lastCockpitVibX = 0;
-  private lastCockpitVibY = 0;
-  private currentGear = 1;
-  private currentRpmRatio = 0.3;
-  private lastSpeedForAccel = 14;
+  private boundaryAudioCooldown = 0;
+  private curbRumble = 0;
+  private tftUpdateAccum = 0;
   private hazardHitKind: HazardKind | null = null;
   private hazardHitTimer = 0;
   private lastHazardIntensity = 0;
@@ -372,10 +511,18 @@ export class HorizonDriftEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Opposite rim/fill directional light for crisp silhouette separation across bike, hills & trees
-    this.rimLight = new THREE.DirectionalLight(0x9bc4f0, 0.55);
-    this.rimLight.position.set(-28, 22, -45);
+    // Subtle cool counter-rim directional light for sculpted cockpit chrome & ridge depth
+    this.rimLight = new THREE.DirectionalLight(0x8bb8e8, 0.52);
+    this.rimLight.position.set(-28, 22, -40);
     this.scene.add(this.rimLight);
+
+    // Real steerable night/dusk headlamp SpotLight (illuminates asphalt, hazards, and roadside trees)
+    this.headlampSpot = new THREE.SpotLight(0xffe6b8, 0, 56, Math.PI * 0.24, 0.58, 1.35);
+    this.headlampSpot.castShadow = false;
+    this.headlampTarget = new THREE.Object3D();
+    this.scene.add(this.headlampSpot);
+    this.scene.add(this.headlampTarget);
+    this.headlampSpot.target = this.headlampTarget;
 
     // Animated Procedural GLSL Sky Dome Shader (Rayleigh/Mie scattering + drifting fBM clouds)
     this.skyShaderMat = new THREE.ShaderMaterial({
@@ -480,119 +627,6 @@ export class HorizonDriftEngine {
     this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(320, 28, 18), this.skyShaderMat);
     this.scene.add(this.skyMesh);
 
-    // Procedural GLSL Distant Mountain Horizon Ring (3 layered fBM ridges with true aerial perspective)
-    this.mountainShaderMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      transparent: true,
-      depthWrite: false,
-      fog: false,
-      uniforms: {
-        uTopColor: { value: new THREE.Color('#2f72ab') },
-        uHorizonColor: { value: new THREE.Color('#c9e2f2') },
-        uSunColor: { value: new THREE.Color('#fff2c4') },
-        uSunDir: { value: this.sunDirVec.clone() },
-        uHillColor: { value: new THREE.Color('#6a886b') },
-        uDaylight: { value: 1.0 },
-        uScrollZ: { value: 0.0 },
-      },
-      vertexShader: `
-        varying vec3 vWorldDir;
-        varying float vHeightFrac;
-        void main() {
-          vWorldDir = normalize(position);
-          vHeightFrac = clamp((position.y + 18.0) / 108.0, 0.0, 1.0);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uTopColor;
-        uniform vec3 uHorizonColor;
-        uniform vec3 uSunColor;
-        uniform vec3 uSunDir;
-        uniform vec3 uHillColor;
-        uniform float uDaylight;
-        uniform float uScrollZ;
-        varying vec3 vWorldDir;
-        varying float vHeightFrac;
-
-        float hash11(float p) {
-          p = fract(p * 0.1031);
-          p *= p + 33.33;
-          p *= p + p;
-          return fract(p);
-        }
-
-        float noise1D(float x) {
-          float i = floor(x);
-          float f = fract(x);
-          f = f * f * (3.0 - 2.0 * f);
-          return mix(hash11(i), hash11(i + 1.0), f);
-        }
-
-        float ridgeFbm(float x) {
-          float v = 0.0;
-          float amp = 0.52;
-          float freq = 1.0;
-          for (int i = 0; i < 4; i++) {
-            float n = 1.0 - abs(noise1D(x * freq) * 2.0 - 1.0);
-            v += n * n * amp;
-            freq *= 2.07;
-            amp *= 0.48;
-          }
-          return v;
-        }
-
-        void main() {
-          float ang = atan(vWorldDir.x, -vWorldDir.z);
-          float shift = uScrollZ * 0.00018;
-
-          // Three parallax mountain silhouettes for rich horizon depth
-          float rFar = 0.34 + ridgeFbm(ang * 4.2 + 2.1 + shift * 0.35) * 0.44;
-          float rMid = 0.21 + ridgeFbm(ang * 6.8 + 11.4 + shift * 0.7) * 0.36;
-          float rNear = 0.10 + ridgeFbm(ang * 10.5 + 23.8 + shift) * 0.26;
-
-          float sunDot = max(dot(normalize(vWorldDir), normalize(uSunDir)), 0.0);
-          vec3 rimGlow = uSunColor * pow(sunDot, 5.0) * 0.35 * (0.3 + uDaylight * 0.7);
-
-          vec3 colFar = mix(uHorizonColor, mix(uHillColor, uTopColor, 0.45), 0.38) + rimGlow * 0.7;
-          vec3 colMid = mix(uHorizonColor, uHillColor * 0.92, 0.62) + rimGlow * 0.45;
-          vec3 colNear = mix(uHorizonColor, uHillColor * 0.72, 0.84) + rimGlow * 0.25;
-
-          float alpha = 0.0;
-          vec3 col = uHorizonColor;
-
-          if (vHeightFrac < rFar) {
-            float edge = smoothstep(rFar, rFar - 0.018, vHeightFrac);
-            float snow = smoothstep(rFar - 0.08, rFar - 0.01, vHeightFrac) * (0.4 + uDaylight * 0.6);
-            vec3 farShaded = mix(colFar, mix(vec3(0.95, 0.97, 1.0), uSunColor, 0.22), snow * 0.42);
-            col = mix(col, farShaded, edge);
-            alpha = max(alpha, edge * 0.82);
-          }
-          if (vHeightFrac < rMid) {
-            float edge = smoothstep(rMid, rMid - 0.016, vHeightFrac);
-            float ridgeCrest = smoothstep(rMid - 0.05, rMid, vHeightFrac);
-            vec3 midShaded = colMid + rimGlow * ridgeCrest * 0.5;
-            col = mix(col, midShaded, edge);
-            alpha = max(alpha, edge * 0.90);
-          }
-          if (vHeightFrac < rNear) {
-            float edge = smoothstep(rNear, rNear - 0.015, vHeightFrac);
-            float valleyMist = exp(-vHeightFrac * 9.0) * 0.38;
-            vec3 nearShaded = mix(colNear, uHorizonColor, valleyMist);
-            col = mix(col, nearShaded, edge);
-            alpha = max(alpha, edge * 0.96);
-          }
-
-          if (alpha < 0.01) discard;
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
-    });
-    const mGeo = new THREE.CylinderGeometry(280, 280, 108, 96, 1, true);
-    this.mountainRingMesh = new THREE.Mesh(mGeo, this.mountainShaderMat);
-    this.mountainRingMesh.renderOrder = -1;
-    this.scene.add(this.mountainRingMesh);
-
     // Celestial Sun & Moon discs
     this.sunDiscMat = new THREE.MeshBasicMaterial({
       color: 0xfff0b8,
@@ -654,6 +688,21 @@ export class HorizonDriftEngine {
       stencilBuffer: false,
     });
     this.reflectCamera = new THREE.PerspectiveCamera(64, width / height, 0.12, 440);
+
+    // Working rear-view mirror render target & horizontally mirrored UV texture
+    const mirrorW = this.isSoftwareGl ? 128 : 256;
+    const mirrorH = this.isSoftwareGl ? 64 : 128;
+    this.mirrorRT = new THREE.WebGLRenderTarget(mirrorW, mirrorH, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.mirrorRT.texture.wrapS = THREE.RepeatWrapping;
+    this.mirrorRT.texture.repeat.x = -1;
+    this.mirrorRT.texture.offset.x = 1;
+    this.mirrorCamera = new THREE.PerspectiveCamera(56, mirrorW / mirrorH, 0.25, 650);
 
     // Primary + Cross-Fade Overlay Road Ribbons (with normals + uv1 for AO)
     const roadVertCount = (ROAD_SEGMENTS + 1) * 2;
@@ -845,7 +894,8 @@ export class HorizonDriftEngine {
       roughnessMap: this.terrainPbr.roughnessMap,
       roughness: 1.0,
       aoMap: this.terrainPbr.aoMap,
-      aoMapIntensity: 0.72,
+      aoMapIntensity: 0.85,
+      envMapIntensity: 0.14,
       metalness: 0.0,
       flatShading: false,
     });
@@ -854,71 +904,16 @@ export class HorizonDriftEngine {
     this.terrainMesh.frustumCulled = false;
     this.scene.add(this.terrainMesh);
 
-    // Animated Fresnel GLSL coastal/lake water shader (matches sky reflections & horizon fog)
-    this.waterShaderMat = new THREE.ShaderMaterial({
+    this.waterMat = new THREE.MeshStandardMaterial({
+      color: 0x3c96a8,
+      normalMap: this.rainRippleTex,
+      normalScale: new THREE.Vector2(0.35, 0.35),
+      roughness: 0.16,
+      metalness: 0.4,
       transparent: true,
-      depthWrite: false,
-      uniforms: {
-        uTime: { value: 0 },
-        uOpacity: { value: 0 },
-        uWaterColor: { value: new THREE.Color('#2c7d96') },
-        uSkyColor: { value: new THREE.Color('#b6dcf0') },
-        uSunColor: { value: new THREE.Color('#fff2c4') },
-        uSunDir: { value: this.sunDirVec.clone() },
-        uFogColor: { value: new THREE.Color('#c7dfe9') },
-        uFogDensity: { value: 0.003 },
-      },
-      vertexShader: `
-        varying vec3 vWorldPos;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: `
-        uniform float uTime;
-        uniform float uOpacity;
-        uniform vec3 uWaterColor;
-        uniform vec3 uSkyColor;
-        uniform vec3 uSunColor;
-        uniform vec3 uSunDir;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
-        varying vec3 vWorldPos;
-
-        void main() {
-          vec2 p = vWorldPos.xz;
-          float w1 = sin(p.x * 0.24 + uTime * 1.45) * cos(p.y * 0.19 - uTime * 1.05);
-          float w2 = sin(p.x * 0.58 - p.y * 0.42 + uTime * 2.2) * 0.45;
-          float w3 = cos(p.x * 0.11 + p.y * 0.13 + uTime * 0.72) * 0.6;
-          vec3 n = normalize(vec3((w1 + w2) * 0.08, 1.0, (w2 - w3) * 0.08));
-
-          vec3 viewDir = normalize(cameraPosition - vWorldPos);
-          float ndotv = max(dot(n, viewDir), 0.0);
-          float fresnel = 0.22 + 0.78 * pow(1.0 - ndotv, 3.0);
-
-          vec3 deepCol = uWaterColor * 0.68;
-          vec3 col = mix(deepCol, uSkyColor, fresnel * 0.82);
-
-          vec3 reflDir = reflect(-normalize(uSunDir), n);
-          float sunSpec = pow(max(dot(reflDir, viewDir), 0.0), 48.0) * 1.15;
-          float broadGlint = pow(max(dot(reflDir, viewDir), 0.0), 8.0) * 0.22;
-          col += uSunColor * (sunSpec + broadGlint);
-
-          // Soft coastal shimmer foam crests
-          float crest = smoothstep(0.95, 1.35, w1 + w2 + 0.15) * 0.18;
-          col = mix(col, vec3(0.92, 0.97, 1.0), crest);
-
-          float dist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
-
-          gl_FragColor = vec4(col, uOpacity * (0.78 + fresnel * 0.2));
-        }
-      `,
+      opacity: 0,
     });
-    this.waterMesh = new THREE.Mesh(new THREE.PlaneGeometry(540, 440), this.waterShaderMat);
+    this.waterMesh = new THREE.Mesh(new THREE.PlaneGeometry(520, 420), this.waterMat);
     this.waterMesh.rotation.x = -Math.PI / 2;
     this.waterMesh.visible = false;
     this.scene.add(this.waterMesh);
@@ -985,20 +980,17 @@ export class HorizonDriftEngine {
     this.postMesh.castShadow = !this.isSoftwareGl;
     this.scene.add(this.postMesh);
 
-    // Continuous sleek low racing guardrails marking hard lane boundary in Competitive & Time Trial modes
-    const railGeo = new THREE.BoxGeometry(0.22, 0.42, GUARDRAIL_SPACING + 0.18);
-    railGeo.translate(0, 0.48, 0);
-    this.guardrailMat = new THREE.MeshStandardMaterial({
-      color: 0xd9e0e6,
-      roughness: 0.38,
-      metalness: 0.65,
+    // Sleek steel roadside guardrails visible in Competitive & Time Trial to reinforce lane bounds
+    const railGeo = new THREE.BoxGeometry(0.14, 0.34, 7.6);
+    const railMat = new THREE.MeshStandardMaterial({
+      color: 0xc2cbd1,
+      roughness: 0.42,
+      metalness: 0.72,
     });
-    this.guardrailMesh = new THREE.InstancedMesh(railGeo, this.guardrailMat, GUARDRAIL_COUNT);
-    this.guardrailMesh.frustumCulled = false;
-    this.guardrailMesh.castShadow = !this.isSoftwareGl;
-    this.guardrailMesh.receiveShadow = !this.isSoftwareGl;
-    this.guardrailMesh.visible = false;
-    this.scene.add(this.guardrailMesh);
+    this.railMesh = new THREE.InstancedMesh(railGeo, railMat, 64);
+    this.railMesh.frustumCulled = false;
+    this.railMesh.visible = false;
+    this.scene.add(this.railMesh);
 
     // Pooled Road Hazard Decal Meshes (active in Competitive & Time Trial ONLY)
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -1098,9 +1090,121 @@ export class HorizonDriftEngine {
     this.scene.add(this.propAoMesh);
     const startBike = getBike(initialSave.selectedBikeId);
     const startColors = initialSave.bikeColors[startBike.id] ?? getDefaultColorsForBike(startBike);
-    this.playerRig = createBikeRig(startBike.archetype, startColors, this.contactShadowTex, true);
+    const startCustom = initialSave.bikeCustom?.[startBike.id] ?? getDefaultCustomization(startBike);
+    this.playerRig = createBikeRig(startBike.archetype, startColors, this.contactShadowTex, true, startCustom);
+    this.playerRig.setMirrorTexture(this.mirrorRT.texture);
     this.currentBikeId = startBike.id;
     this.scene.add(this.playerRig.root);
+
+    // Richer worlds: 16 bespoke terrain landmarks (lazy-cached), ultra-distant horizon ring, wildlife, fireflies, wake petals, sunshafts, rain curtain
+    this.horizonRing = createHorizonSilhouetteRing();
+    this.horizonRingMat = this.horizonRing.material as THREE.MeshBasicMaterial;
+    this.scene.add(this.horizonRing);
+
+    for (let i = 0; i < 3; i++) {
+      const deer = createDeerSilhouette();
+      deer.visible = false;
+      this.scene.add(deer);
+      this.deerGroup.push(deer);
+      this.deerData.push({
+        s: 60 + i * 95,
+        side: i % 2 === 0 ? -1 : 1,
+        lat: 16 + (i % 3) * 6.5,
+        phase: i * 1.9,
+        speed: 3.6 + i * 0.55,
+      });
+    }
+
+    const fireflyCount = 48;
+    this.fireflyPos = new Float32Array(fireflyCount * 3);
+    for (let i = 0; i < fireflyCount; i++) {
+      this.fireflyPos[i * 3] = (Math.random() - 0.5) * 40;
+      this.fireflyPos[i * 3 + 1] = 0.8 + Math.random() * 4.2;
+      this.fireflyPos[i * 3 + 2] = -Math.random() * 55;
+    }
+    this.fireflyGeo = new THREE.BufferGeometry();
+    this.fireflyGeo.setAttribute('position', new THREE.BufferAttribute(this.fireflyPos, 3));
+    this.fireflyMat = new THREE.PointsMaterial({
+      color: 0xffe97f,
+      size: 0.24,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.fireflyPoints = new THREE.Points(this.fireflyGeo, this.fireflyMat);
+    this.fireflyPoints.visible = false;
+    this.fireflyPoints.frustumCulled = false;
+    this.scene.add(this.fireflyPoints);
+
+    const wakeCount = 28;
+    this.wakePos = new Float32Array(wakeCount * 3);
+    this.wakeVel = new Float32Array(wakeCount * 3);
+    for (let i = 0; i < wakeCount; i++) {
+      this.wakePos[i * 3] = (Math.random() - 0.5) * 8;
+      this.wakePos[i * 3 + 1] = 0.3 + Math.random() * 2.2;
+      this.wakePos[i * 3 + 2] = -Math.random() * 14;
+      this.wakeVel[i * 3] = (Math.random() - 0.5) * 1.4;
+      this.wakeVel[i * 3 + 1] = 0.4 + Math.random() * 0.8;
+      this.wakeVel[i * 3 + 2] = 6 + Math.random() * 7;
+    }
+    this.wakeGeo = new THREE.BufferGeometry();
+    this.wakeGeo.setAttribute('position', new THREE.BufferAttribute(this.wakePos, 3));
+    this.wakeMat = new THREE.PointsMaterial({
+      color: 0xf9b7cb,
+      size: 0.16,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.wakePoints = new THREE.Points(this.wakeGeo, this.wakeMat);
+    this.wakePoints.visible = false;
+    this.wakePoints.frustumCulled = false;
+    this.scene.add(this.wakePoints);
+
+    this.sunshaftCone = createSunshaftCone();
+    this.sunshaftMat = this.sunshaftCone.material as THREE.ShaderMaterial;
+    this.scene.add(this.sunshaftCone);
+
+    this.rainCurtain = createRainCurtain();
+    this.rainCurtainMat = this.rainCurtain.material as THREE.MeshBasicMaterial;
+    this.scene.add(this.rainCurtain);
+
+    this.tunnelInstance = createTunnelSegment(ROAD_HALF_WIDTH, TUNNEL_LENGTH);
+    this.tunnelInstance.group.visible = false;
+    this.scene.add(this.tunnelInstance.group);
+
+    this.overheadSign = createOverheadSign(ROAD_HALF_WIDTH);
+    this.overheadSign.group.visible = false;
+    this.scene.add(this.overheadSign.group);
+
+    const lampParts = createStreetLampParts();
+    const lampPoleMat = new THREE.MeshStandardMaterial({ color: 0x3b444b, roughness: 0.55, metalness: 0.65 });
+    this.lampBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xfff0c4,
+      emissive: new THREE.Color(0xffc966),
+      emissiveIntensity: 0.0,
+      roughness: 0.25,
+    });
+    this.lampPoleMesh = new THREE.InstancedMesh(lampParts.poleGeo, lampPoleMat, 18);
+    this.lampBulbMesh = new THREE.InstancedMesh(lampParts.bulbGeo, this.lampBulbMat, 18);
+    this.lampPoleMesh.frustumCulled = false;
+    this.lampBulbMesh.frustumCulled = false;
+    this.scene.add(this.lampPoleMesh);
+    this.scene.add(this.lampBulbMesh);
+
+    const birdGeo = createBirdGeometry();
+    const birdMat = new THREE.MeshBasicMaterial({ color: 0x262e36, side: THREE.DoubleSide });
+    this.birdMesh = new THREE.InstancedMesh(birdGeo, birdMat, 14);
+    this.birdMesh.frustumCulled = false;
+    this.birdData = new Float32Array(14 * 4);
+    for (let i = 0; i < 14; i++) {
+      this.birdData[i * 4] = (Math.random() - 0.5) * 90;
+      this.birdData[i * 4 + 1] = 16 + Math.random() * 18;
+      this.birdData[i * 4 + 2] = -30 - Math.random() * 110;
+      this.birdData[i * 4 + 3] = Math.random() * Math.PI * 2;
+    }
+    this.scene.add(this.birdMesh);
 
     // Weather Particle Pool
     this.weatherPositions = new Float32Array(WEATHER_PARTICLE_COUNT * 3);
@@ -1111,7 +1215,6 @@ export class HorizonDriftEngine {
     }
     this.weatherGeo = new THREE.BufferGeometry();
     this.weatherGeo.setAttribute('position', new THREE.BufferAttribute(this.weatherPositions, 3));
-    // Soft circular/streaked particle texture so rain & snow never look like flat squares
     const pCan = document.createElement('canvas');
     pCan.width = 32;
     pCan.height = 32;
@@ -1137,7 +1240,7 @@ export class HorizonDriftEngine {
     this.weatherPoints.frustumCulled = false;
     this.scene.add(this.weatherPoints);
 
-    // Dust / Spray Particle Pool
+    // Dust / Spray / Nitro Heat Smoke Particle Pool
     const dustGeo = new THREE.DodecahedronGeometry(0.18, 0);
     const dustMat = new THREE.MeshBasicMaterial({ color: 0xe6dac4, transparent: true, opacity: 0.45, depthWrite: false });
     this.dustMesh = new THREE.InstancedMesh(dustGeo, dustMat, DUST_PARTICLE_COUNT);
@@ -1149,7 +1252,13 @@ export class HorizonDriftEngine {
 
     const effStats = computeEffectiveStats(startBike, getDefaultUpgrades(), true);
     this.playerState = createInitialPlayerState(effStats);
+    this.discoveredLandmarksSet = new Set(initialSave.discoveredLandmarks ?? []);
+    this.discoveredTerrainsSet = new Set(initialSave.discoveredTerrains ?? []);
+    this.discoveredRoadsSet = new Set(initialSave.discoveredRoads ?? []);
+    this.earnedStampsSet = new Set(initialSave.routeStamps ?? []);
     this.audio.setMuted(initialSave.muted);
+    this.audio.setRadioStation(initialSave.radioStation ?? (initialSave.radioOn ? 'lofi-dusk' : 'off'));
+    this.audio.setBikeArchetype(startBike.archetype);
 
     // Initialize world instantly on first mount
     this.snapWorldVisuals(this.world);
@@ -1176,7 +1285,12 @@ export class HorizonDriftEngine {
 
   public syncSaveData(save: SaveData): void {
     this.saveData = save;
+    this.discoveredLandmarksSet = new Set(save.discoveredLandmarks ?? []);
+    this.discoveredTerrainsSet = new Set(save.discoveredTerrains ?? []);
+    this.discoveredRoadsSet = new Set(save.discoveredRoads ?? []);
+    this.earnedStampsSet = new Set(save.routeStamps ?? []);
     this.audio.setMuted(save.muted);
+    this.audio.setRadioStation(save.radioStation ?? (save.radioOn ? 'lofi-dusk' : 'off'));
     this.rebuildPlayerBikeIfNeeded();
   }
 
@@ -1184,7 +1298,44 @@ export class HorizonDriftEngine {
     this.audio.setMuted(muted);
   }
 
-  public playUi(kind: UiSoundKind): void {
+  public setRadioEnabled(enabled: boolean): void {
+    this.audio.unlock(true);
+    this.audio.setRadioEnabled(enabled);
+  }
+
+  public setRadioStation(station: RadioStationId): void {
+    this.audio.unlock(true);
+    this.audio.setRadioStation(station);
+  }
+
+  public setTireCompound(compound: TireCompoundId): void {
+    this.tireCompound = compound;
+    this.emitHud();
+  }
+
+  public toggleCruiseControl(): void {
+    if (this.mode !== 'endless' || this.screenState !== 'playing') return;
+    this.cruiseControlActive = !this.cruiseControlActive;
+    if (this.cruiseControlActive) {
+      this.cruiseSpeedMs = Math.max(16, Math.min(72, this.playerState.speed));
+      this.audio.playUi('select');
+    } else {
+      this.audio.playUi('back');
+    }
+    this.emitHud();
+  }
+
+  public setCruiseControl(active: boolean): void {
+    if (this.mode !== 'endless') return;
+    this.cruiseControlActive = active;
+    if (active) {
+      this.cruiseSpeedMs = Math.max(16, Math.min(72, this.playerState.speed));
+    }
+    this.emitHud();
+  }
+
+  public playUiSound(kind: UiSoundKind): void {
+    this.audio.unlock(true);
     this.audio.playUi(kind);
   }
 
@@ -1213,16 +1364,117 @@ export class HorizonDriftEngine {
     this.emitHud();
   }
 
-  public previewBikeAppearance(bikeId: string, colors: BikeColors): void {
+  public previewBikeAppearance(bikeId: string, colors: BikeColors, custom?: BikeCustomization): void {
     if (bikeId !== this.currentBikeId) {
-      this.rebuildPlayerBike(bikeId, colors);
+      this.rebuildPlayerBike(bikeId, colors, custom);
     } else {
       this.playerRig.applyColors(colors);
+      if (custom) this.playerRig.applyCustomization(custom);
     }
   }
 
   public setInputState(partial: Partial<InputState>): void {
     Object.assign(this.input, partial);
+  }
+
+  public enterPhotoMode(): void {
+    if (this.photoMode.active) return;
+    this.savedPhotoCamPos.copy(this.camera.position);
+    this.savedPhotoCamQuat.copy(this.camera.quaternion);
+    this.savedPhotoFov = this.camera.fov;
+    this.savedPhotoSunIntensity = this.sunLight.intensity;
+    this.savedPhotoSunColor.copy(this.sunLight.color);
+    this.savedPhotoHemiIntensity = this.hemiLight.intensity;
+    this.savedPhotoFogColor.copy(this.fog.color);
+    this.savedPhotoExposure = this.renderer.toneMappingExposure;
+
+    this.photoMode = { ...this.photoMode, active: true, hideUi: false };
+    this.playerRig.setFirstPersonMode(false);
+    this.applyPhotoModeCameraAndLighting();
+  }
+
+  public updatePhotoMode(partial: Partial<PhotoModeState>): void {
+    this.photoMode = { ...this.photoMode, ...partial };
+    if (this.photoMode.active) {
+      this.applyPhotoModeCameraAndLighting();
+    }
+  }
+
+  public exitPhotoMode(): void {
+    if (!this.photoMode.active) return;
+    this.photoMode.active = false;
+    this.playerRig.setFirstPersonMode(this.screenState === 'paused' || this.screenState === 'playing');
+    this.camera.position.copy(this.savedPhotoCamPos);
+    this.camera.quaternion.copy(this.savedPhotoCamQuat);
+    this.camera.fov = this.savedPhotoFov;
+    this.camera.updateProjectionMatrix();
+    this.sunLight.intensity = this.savedPhotoSunIntensity;
+    this.sunLight.color.copy(this.savedPhotoSunColor);
+    this.hemiLight.intensity = this.savedPhotoHemiIntensity;
+    this.fog.color.copy(this.savedPhotoFogColor);
+    this.renderer.toneMappingExposure = this.savedPhotoExposure;
+    this.skyShaderMat.uniforms.uDaylight.value = 1 - this.currentNightFactor;
+  }
+
+  public capturePhotoDataUrl(): string {
+    if (this.photoMode.active) {
+      this.applyPhotoModeCameraAndLighting();
+      this.renderer.render(this.scene, this.camera);
+    }
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
+  private applyPhotoModeCameraAndLighting(): void {
+    const bikeRoot = this.playerRig.root.position;
+    const yaw = (this.photoMode.yawDeg * Math.PI) / 180;
+    const pitch = (this.photoMode.pitchDeg * Math.PI) / 180;
+    const dist = Math.max(2.2, Math.min(9.5, this.photoMode.distance));
+    const cx = bikeRoot.x + Math.sin(yaw) * Math.cos(pitch) * dist;
+    const cy = bikeRoot.y + 0.95 + Math.sin(pitch) * dist;
+    const cz = bikeRoot.z + Math.cos(yaw) * Math.cos(pitch) * dist;
+    this.camera.position.set(cx, cy, cz);
+    this.camera.lookAt(bikeRoot.x, bikeRoot.y + 0.78, bikeRoot.z);
+    this.camera.fov = this.photoMode.fov;
+    this.camera.updateProjectionMatrix();
+    this.skyMesh.position.copy(this.camera.position);
+
+    const p = this.photoMode.lighting;
+    if (p === 'live') {
+      this.sunLight.intensity = this.savedPhotoSunIntensity;
+      this.sunLight.color.copy(this.savedPhotoSunColor);
+      this.hemiLight.intensity = this.savedPhotoHemiIntensity;
+      this.fog.color.copy(this.savedPhotoFogColor);
+      this.renderer.toneMappingExposure = this.savedPhotoExposure;
+    } else if (p === 'golden') {
+      this.sunLight.intensity = 2.6;
+      this.sunLight.color.set('#ffaa61');
+      this.hemiLight.intensity = 0.85;
+      this.fog.color.set('#d9936a');
+      this.renderer.toneMappingExposure = 1.04;
+    } else if (p === 'midnight') {
+      this.sunLight.intensity = 0.7;
+      this.sunLight.color.set('#7fa4e0');
+      this.hemiLight.intensity = 0.36;
+      this.fog.color.set('#0e172a');
+      this.renderer.toneMappingExposure = 0.86;
+    } else if (p === 'overcast') {
+      this.sunLight.intensity = 1.25;
+      this.sunLight.color.set('#d6e0e8');
+      this.hemiLight.intensity = 1.15;
+      this.fog.color.set('#b8c3cc');
+      this.renderer.toneMappingExposure = 0.96;
+    } else {
+      this.sunLight.intensity = 2.15;
+      this.sunLight.color.set('#f2f4f7');
+      this.hemiLight.intensity = 0.42;
+      this.fog.color.set('#22262b');
+      this.renderer.toneMappingExposure = 1.08;
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  public getRecordedGhostSamples(): GhostSample[] {
+    return this.ghostRecordSamples;
   }
 
   public startRun(options: {
@@ -1231,27 +1483,60 @@ export class HorizonDriftEngine {
     stageRound?: number;
     difficultyId?: DifficultyId;
     endlessPool?: EndlessCustomPool;
+    endlessTimePreset?: EndlessTimePreset;
+    endlessWeatherPreset?: EndlessWeatherPreset;
+    scenicTour?: boolean;
+    tireCompound?: TireCompoundId;
   }): void {
     this.audio.unlock(false);
+    this.exitPhotoMode();
     this.mode = options.mode;
     this.garageMode = false;
     this.input = { left: false, right: false, nitro: false, brake: false };
     if (options.difficultyId) this.difficultyId = options.difficultyId;
+    if (options.tireCompound) this.tireCompound = options.tireCompound;
     this.endlessPool = options.endlessPool;
+    this.endlessTimePreset = options.endlessTimePreset ?? 'auto';
+    this.endlessWeatherPreset = options.endlessWeatherPreset ?? 'auto';
+    this.scenicTourActive = this.mode === 'endless' && Boolean(options.scenicTour);
+    this.scenicTourIdx = 0;
+    this.scenicTourTimer = 0;
+    this.cruiseControlActive = false;
+    this.lightningFlash = 0;
+    this.lightningCooldown = 10 + Math.random() * 14;
+    this.lastJournalEvent = null;
+    this.journalEventTimer = 0;
 
     this.fpvJoltPitch = 0;
-    this.fpvJoltPitchVel = 0;
     this.fpvJoltRoll = 0;
-    this.fpvJoltRollVel = 0;
     this.fpvShake = 0;
-    this.lastCockpitVibX = 0;
-    this.lastCockpitVibY = 0;
-    this.currentGear = 1;
-    this.currentRpmRatio = 0.25;
-    this.lastSpeedForAccel = 14;
+    this.wheeliePitch = 0;
+    this.prevSpeed = 0;
+    this.inTunnelFactor = 0;
+    this.slipstreamFactor = 0;
+    this.slipstreamWasActive = false;
+    this.nearMissCount = 0;
+    this.comboCount = 0;
+    this.comboCreditsEarned = 0;
+    this.cleanRunFlag = true;
+    this.passedHazardIds.clear();
+    this.rivalMissCooldown.clear();
+    this.checkpointCount = 0;
+    this.lastCheckpoint = null;
+    this.lastComboEvent = null;
+    this.ghostRecordSamples = [];
+    this.ghostRecordAccum = 0;
+    this.ghostDeltaSec = null;
     this.hazardHitKind = null;
     this.hazardHitTimer = 0;
     this.lastHazardIntensity = 0;
+
+    if (this.ghostRig) {
+      this.scene.remove(this.ghostRig.root);
+      this.ghostRig.dispose();
+      this.ghostRig = null;
+    }
+    this.ghostPlaybackSamples = [];
 
     if (this.mode === 'competitive') {
       const round = Math.max(1, Math.min(CHAMPIONSHIP_STAGES.length, options.stageRound ?? 1));
@@ -1259,46 +1544,71 @@ export class HorizonDriftEngine {
       const stage = CHAMPIONSHIP_STAGES[round - 1];
       this.world = { ...stage.world };
       this.targetDistanceMeters = stage.distanceMeters;
-      this.dayTime = stage.world.seasonId === 'golden-dusk' ? 0.75 : 0.44;
+      this.dayTime = stage.world.seasonId === 'golden-dusk' ? 0.62 : 0.36;
       const diff = getDifficulty(this.difficultyId);
       this.hazards = generateRaceHazards(this.targetDistanceMeters, diff, 100 + round * 31);
     } else if (this.mode === 'timetrial') {
       this.stageRound = 1;
       this.world = options.world ? { ...options.world } : { ...this.world };
       this.targetDistanceMeters = TIME_TRIAL_DISTANCE;
-      this.dayTime = this.world.seasonId === 'golden-dusk' ? 0.75 : 0.44;
+      this.dayTime = this.world.seasonId === 'golden-dusk' ? 0.62 : 0.36;
       const diff = getDifficulty(this.difficultyId);
       const tSeed = this.world.terrainId.length * 41 + this.world.roadId.charCodeAt(0) * 19;
       this.hazards = generateRaceHazards(this.targetDistanceMeters, diff, tSeed);
+
+      // Load personal-best ghost replay if available
+      const savedGhost = this.saveData.timeTrialGhosts?.[this.world.terrainId];
+      if (savedGhost && savedGhost.length >= 4) {
+        this.ghostPlaybackSamples = savedGhost;
+        const bike = getBike(this.saveData.selectedBikeId);
+        this.ghostRig = createBikeRig(bike.archetype, getDefaultColorsForBike(bike), this.contactShadowTex, true);
+        this.ghostRig.setGhostMode(true, 0x52e5cf);
+        this.scene.add(this.ghostRig.root);
+      }
     } else {
       this.stageRound = 1;
-      if (options.endlessPool) {
-        // Ensure initial world matches user's custom pool selections immediately
+      if (this.scenicTourActive) {
+        const stop = SCENIC_TOUR_STOPS[0];
+        this.world = { ...stop.world };
+        this.dayTime = stop.timePhase;
+      } else if (options.endlessPool) {
         const pool = options.endlessPool;
         const base = options.world ? { ...options.world } : { ...this.world };
         this.world = {
           terrainId: pool.terrainIds.includes(base.terrainId) ? base.terrainId : pool.terrainIds[0] ?? base.terrainId,
           roadId: pool.roadIds.includes(base.roadId) ? base.roadId : pool.roadIds[0] ?? base.roadId,
           seasonId: pool.seasonIds.includes(base.seasonId) ? base.seasonId : pool.seasonIds[0] ?? base.seasonId,
-          weatherId: pool.weatherIds.includes(base.weatherId) ? base.weatherId : pool.weatherIds[0] ?? base.weatherId,
+          weatherId:
+            this.endlessWeatherPreset !== 'auto'
+              ? this.endlessWeatherPreset
+              : pool.weatherIds.includes(base.weatherId)
+                ? base.weatherId
+                : pool.weatherIds[0] ?? base.weatherId,
         };
       } else {
         this.world = options.world ? { ...options.world } : { ...this.world };
+        if (this.endlessWeatherPreset !== 'auto') {
+          this.world.weatherId = this.endlessWeatherPreset;
+        }
       }
       this.targetDistanceMeters = 0;
       this.worldTimers = createIndependentWorldTimers();
-      this.dayTime = 0.42; // start in crisp sunlit late morning
-      this.hazards = []; // Endless mode stays completely cozy & hazard-free!
+      if (!this.scenicTourActive) {
+        this.dayTime = this.endlessTimePreset === 'auto' ? 0.36 : getTimePresetPhase(this.endlessTimePreset);
+      }
+      this.hazards = [];
     }
 
     this.rebuildPlayerBikeIfNeeded();
-    this.playerRig.setFirstPersonMode(true); // Enter true 1st-person cockpit POV!
+    this.audio.setBikeArchetype(getBike(this.saveData.selectedBikeId).archetype);
+    this.playerRig.setFirstPersonMode(true);
 
     const stats = this.getActiveStats();
     this.playerState = createInitialPlayerState(stats);
     this.elapsedSec = 0;
     this.terrainsVisitedSet.clear();
     this.terrainsVisitedSet.add(this.world.terrainId);
+    this.recordWorldDiscovery(this.world.terrainId, this.world.roadId);
     this.playerFinishTime = null;
     this.rivalFinishTimes = {};
 
@@ -1306,10 +1616,10 @@ export class HorizonDriftEngine {
     this.snapWorldVisuals(this.world);
     this.updateRoadAndTerrain(0);
     this.updatePropsAndPosts(0, true);
+    this.updateWorldLandmarksAndTunnels(0, 0);
     this.updateHazardMeshes(0);
     this.updateFinishGantryPosition();
 
-    this.guardrailMesh.visible = this.mode !== 'endless';
     this.screenState = 'playing';
     document.body.dataset.state = 'playing';
     this.callbacks.onScreenStateChange('playing');
@@ -1327,6 +1637,7 @@ export class HorizonDriftEngine {
 
   public resume(): void {
     if (this.screenState !== 'paused') return;
+    this.exitPhotoMode();
     this.screenState = 'playing';
     this.lastFrameTs = performance.now();
     document.body.dataset.state = 'playing';
@@ -1334,23 +1645,25 @@ export class HorizonDriftEngine {
   }
 
   public returnToTitle(): void {
+    this.exitPhotoMode();
     this.clearRivals();
+    if (this.ghostRig) {
+      this.scene.remove(this.ghostRig.root);
+      this.ghostRig.dispose();
+      this.ghostRig = null;
+    }
     this.hazards = [];
     this.hazardMeshes.forEach((m) => (m.visible = false));
     this.windStreakLines.visible = false;
     this.finishGantry.visible = false;
-    this.guardrailMesh.visible = false;
+    this.tunnelInstance.group.visible = false;
+    this.overheadSign.group.visible = false;
     this.playerRig.setFirstPersonMode(false);
     this.screenState = 'title';
     this.input = { left: false, right: false, nitro: false, brake: false };
     this.playerState.distance = 0;
     this.playerState.laneOffset = 0;
     this.playerState.speed = 18;
-    this.fpvJoltPitch = 0;
-    this.fpvJoltPitchVel = 0;
-    this.fpvJoltRoll = 0;
-    this.fpvJoltRollVel = 0;
-    this.fpvShake = 0;
     this.hazardHitKind = null;
     this.hazardHitTimer = 0;
     this.camPos.set(2.8, 2.65, 6.8);
@@ -1388,12 +1701,6 @@ export class HorizonDriftEngine {
     this.contactShadowTex.dispose();
     this.skyShaderMat.dispose();
     this.skyMesh.geometry.dispose();
-    this.mountainShaderMat.dispose();
-    this.mountainRingMesh.geometry.dispose();
-    this.waterShaderMat.dispose();
-    this.waterMesh.geometry.dispose();
-    this.guardrailMesh.geometry.dispose();
-    this.guardrailMat.dispose();
     this.roadTexCache.forEach((set) => {
       set.map.dispose();
       set.normalMap.dispose();
@@ -1412,12 +1719,45 @@ export class HorizonDriftEngine {
     this.foliagePbr.aoMap.dispose();
     this.rainRippleTex.dispose();
     this.reflectionRT.dispose();
+    this.mirrorRT.dispose();
+    this.ghostRig?.dispose();
     this.puddleMat.dispose();
     this.weatherMat.map?.dispose();
     this.propAoMesh.geometry.dispose();
     (this.propAoMesh.material as THREE.Material).dispose();
     this.floraMesh.geometry.dispose();
     this.floraMat.dispose();
+    this.lampPoleMesh.geometry.dispose();
+    this.lampBulbMesh.geometry.dispose();
+    this.lampBulbMat.dispose();
+    this.birdMesh.geometry.dispose();
+    this.horizonRing.geometry.dispose();
+    this.horizonRingMat.dispose();
+    this.fireflyGeo.dispose();
+    this.fireflyMat.dispose();
+    this.wakeGeo.dispose();
+    this.wakeMat.dispose();
+    this.sunshaftCone.geometry.dispose();
+    this.sunshaftMat.dispose();
+    this.rainCurtain.geometry.dispose();
+    this.rainCurtainMat.dispose();
+    this.deerGroup.forEach((d) => {
+      d.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (obj.material instanceof THREE.Material) obj.material.dispose();
+        }
+      });
+    });
+    this.terrainLandmarkCache.forEach((rig) => {
+      rig.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (obj.material instanceof THREE.Material) obj.material.dispose();
+        }
+      });
+    });
+    this.terrainLandmarkCache.clear();
     this.hazardGeo.dispose();
     Object.values(this.hazardTextures).forEach((t) => t.dispose());
     Object.values(this.hazardMaterials).forEach((m) => m.dispose());
@@ -1439,7 +1779,16 @@ export class HorizonDriftEngine {
     const bike = getBike(this.saveData.selectedBikeId);
     const isEndless = this.mode === 'endless';
     const upgrades = this.saveData.bikeUpgrades[bike.id] ?? getDefaultUpgrades();
-    return computeEffectiveStats(bike, upgrades, isEndless);
+    const base = computeEffectiveStats(bike, upgrades, isEndless);
+    if (isEndless) return base;
+    const tire = getTireCompound(this.tireCompound);
+    const wet = Math.max(0, Math.min(1, this.blendRoadWetness));
+    const gripMult = tire.dryGripMult * (1 - wet) + tire.wetGripMult * wet;
+    return {
+      ...base,
+      grip: base.grip * gripMult,
+      topSpeed: base.topSpeed * tire.speedMult,
+    };
   }
 
   private getActiveColors(bikeId: string): BikeColors {
@@ -1450,28 +1799,43 @@ export class HorizonDriftEngine {
     return this.saveData.bikeColors[bikeId] ?? getDefaultColorsForBike(bike);
   }
 
+  private getActiveCustom(bikeId: string): BikeCustomization {
+    const bike = getBike(bikeId);
+    return this.saveData.bikeCustom?.[bikeId] ?? getDefaultCustomization(bike);
+  }
+
   private rebuildPlayerBikeIfNeeded(): void {
     const targetId = this.saveData.selectedBikeId;
     const colors = this.getActiveColors(targetId);
+    const custom = this.getActiveCustom(targetId);
     if (targetId !== this.currentBikeId) {
-      this.rebuildPlayerBike(targetId, colors);
+      this.rebuildPlayerBike(targetId, colors, custom);
     } else {
       this.playerRig.applyColors(colors);
+      this.playerRig.applyCustomization(custom);
     }
   }
 
-  private rebuildPlayerBike(bikeId: string, colors: BikeColors): void {
+  private rebuildPlayerBike(bikeId: string, colors: BikeColors, custom?: BikeCustomization): void {
     const oldPos = this.playerRig.root.position.clone();
     const oldRot = this.playerRig.root.rotation.clone();
     this.scene.remove(this.playerRig.root);
     this.playerRig.dispose();
 
     const bike = getBike(bikeId);
-    this.playerRig = createBikeRig(bike.archetype, colors, this.contactShadowTex, true);
+    this.playerRig = createBikeRig(
+      bike.archetype,
+      colors,
+      this.contactShadowTex,
+      true,
+      custom ?? this.getActiveCustom(bike.id),
+    );
+    this.playerRig.setMirrorTexture(this.mirrorRT.texture);
     this.playerRig.root.position.copy(oldPos);
     this.playerRig.root.rotation.copy(oldRot);
-    this.playerRig.setFirstPersonMode(this.screenState === 'playing');
+    this.playerRig.setFirstPersonMode(this.screenState === 'playing' && !this.photoMode.active);
     this.currentBikeId = bike.id;
+    this.audio.setBikeArchetype(bike.archetype);
     this.scene.add(this.playerRig.root);
   }
 
@@ -1506,6 +1870,8 @@ export class HorizonDriftEngine {
         leanAngle: 0,
         paceFactor: def.paceOffset,
         laneTimer: 1.5 + idx * 0.6,
+        personality: def.personality,
+        saluted: false,
       };
       const rig = createBikeRig(
         bike.archetype,
@@ -1576,8 +1942,7 @@ export class HorizonDriftEngine {
     this.blendHillHeight = terrain.hillHeight;
     this.blendHillFreq = terrain.hillFreq;
     this.blendCurveScale = terrain.curveScale;
-    this.blendWaterFactor = terrain.ambientWater ? 1 : 0;
-    this.waterOpacity = terrain.ambientWater ? 0.88 : 0;
+    this.waterOpacity = terrain.ambientWater ? 0.85 : 0;
     if (terrain.ambientWater) this.blendWaterColor.set(terrain.ambientWater);
 
     const rSet = this.getRoadTextureSet(road.id);
@@ -1597,8 +1962,7 @@ export class HorizonDriftEngine {
 
     this.propCurrentKind = terrain.propKind;
     this.propTargetKind = terrain.propKind;
-    this.propTransitionWave = 1;
-    this.propSwappedAt = 0;
+    this.propScaleTransition = 1;
     this.trunkMesh.geometry.dispose();
     this.canopyMesh.geometry.dispose();
     this.trunkMesh.geometry = propDef.trunkGeo;
@@ -1606,39 +1970,26 @@ export class HorizonDriftEngine {
 
     this.blendedWeatherOpacity = weather.id === 'clear' ? 0 : weather.id === 'rain' ? 0.65 : weather.id === 'snow' ? 0.82 : 0.2;
     this.blendCloudCover = weather.id === 'rain' ? 0.88 : weather.id === 'fog' ? 0.72 : weather.id === 'snow' ? 0.78 : 0.36;
-    const dn = evaluateDayNightCycle(this.dayTime);
-    this.currentDayPhaseLabel = dn.phaseLabel;
-    this.syncSkyShaderUniforms(dn);
+    this.syncSkyShaderUniforms(evaluateDayNightCycle(this.dayTime));
   }
 
   private syncSkyShaderUniforms(dn: ReturnType<typeof evaluateDayNightCycle>): void {
-    const zenithWeight = 0.26 + (1 - dn.daylightFactor) * 0.68;
-    const horizonWeight = 0.14 + (1 - dn.daylightFactor) * 0.72;
+    const zenithWeight = 0.28 + (1 - dn.daylightFactor) * 0.62;
+    const horizonWeight = 0.16 + (1 - dn.daylightFactor) * 0.68;
     this.skyShaderMat.uniforms.uTopColor.value
       .copy(this.blendSkyTop)
       .lerp(this._colorB.set(dn.skyTopTint), zenithWeight);
     this.skyShaderMat.uniforms.uHorizonColor.value
       .copy(this.blendSkyBottom)
       .lerp(this._colorB.set(dn.skyBottomTint), horizonWeight);
-    this.skyShaderMat.uniforms.uSunColor.value.set(dn.sunLightColor);
+    this.skyShaderMat.uniforms.uSunColor.value.set(dn.twilightFactor > 0.35 ? '#ffb06b' : '#fff3c4');
     this.skyShaderMat.uniforms.uSunDir.value.copy(this.sunDirVec);
     this.skyShaderMat.uniforms.uTime.value = this.simTime;
     this.skyShaderMat.uniforms.uCloudCover.value = this.blendCloudCover;
     this.skyShaderMat.uniforms.uCloudTint.value
       .set(this.world.weatherId === 'rain' ? '#8c99a6' : '#ffffff')
-      .lerp(this._colorB.set(dn.skyBottomTint), 0.22 + (1 - dn.daylightFactor) * 0.56);
+      .lerp(this._colorB.set(dn.skyBottomTint), 0.25 + (1 - dn.daylightFactor) * 0.5);
     this.skyShaderMat.uniforms.uDaylight.value = dn.daylightFactor;
-
-    // Sync distant GLSL mountain horizon silhouette ring with sky dome & fog palette
-    this.mountainShaderMat.uniforms.uTopColor.value.copy(this.skyShaderMat.uniforms.uTopColor.value);
-    this.mountainShaderMat.uniforms.uHorizonColor.value.copy(this.skyShaderMat.uniforms.uHorizonColor.value);
-    this.mountainShaderMat.uniforms.uSunColor.value.copy(this.skyShaderMat.uniforms.uSunColor.value);
-    this.mountainShaderMat.uniforms.uSunDir.value.copy(this.sunDirVec);
-    this.mountainShaderMat.uniforms.uHillColor.value
-      .copy(this.blendHill)
-      .lerp(this._colorB.set(dn.skyTopTint), (1 - dn.daylightFactor) * 0.45);
-    this.mountainShaderMat.uniforms.uDaylight.value = dn.daylightFactor;
-    this.mountainShaderMat.uniforms.uScrollZ.value = this.playerState.distance;
   }
 
   private updateSmoothAtmosphere(dt: number, anchorPos: THREE.Vector3): void {
@@ -1649,15 +2000,11 @@ export class HorizonDriftEngine {
     const propDef = getBiomePropDefinition(terrain.propKind);
     const dn = evaluateDayNightCycle(this.dayTime);
     this.currentNightFactor = dn.headlightFactor;
-    this.currentDayPhaseLabel = dn.phaseLabel;
 
-    // Gentle real-world transition rates (~4–7s silky morphing across terrain, season & weather)
-    const kColor = 1 - Math.exp(-0.55 * dt);
-    const kGeo = 1 - Math.exp(-0.42 * dt);
-
-    // Smooth auto-exposure modulation (crisp bright day, cozy glowing twilight & luminous night)
-    const targetExposure = 0.94 + dn.twilightFactor * 0.1 + (1 - dn.daylightFactor) * 0.22;
-    this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, targetExposure, 0.9, dt);
+    // Butter-smooth world transitions (~4.5–6.5s per shift so terrain, season & weather melt together organically)
+    const colorRate = 0.42;
+    const kColor = 1 - Math.exp(-colorRate * dt);
+    const kGeo = 1 - Math.exp(-0.34 * dt);
 
     this._colorA.set(terrain.skyTop).lerp(this._colorB.set(season.skyTint), 0.24);
     this.blendSkyTop.lerp(this._colorA, kColor);
@@ -1666,19 +2013,19 @@ export class HorizonDriftEngine {
     this.blendSkyBottom.lerp(this._colorA, kColor);
 
     this._colorA.set(terrain.fogColor).lerp(this._colorB.set(season.fogTint), 0.38);
-    this._colorC.copy(this._colorA).lerp(this._colorB.set(dn.skyBottomTint), 1 - dn.daylightFactor * 0.56);
+    this._colorC.copy(this._colorA).lerp(this._colorB.set(dn.skyBottomTint), 1 - dn.daylightFactor * 0.58);
     this.blendFogColor.lerp(this._colorC, kColor);
     this.fog.color.copy(this.blendFogColor);
 
-    const targetFogDensity = Math.min(0.017, terrain.fogDensity * season.fogMult * weather.fogMult);
-    this.blendFogDensity = damp(this.blendFogDensity, targetFogDensity, 0.5, dt);
+    const targetFogDensity = Math.min(0.018, terrain.fogDensity * season.fogMult * weather.fogMult);
+    this.blendFogDensity = damp(this.blendFogDensity, targetFogDensity, 0.7, dt);
     this.fog.density = this.blendFogDensity;
 
-    this._colorA.set(terrain.groundColor).lerp(this._colorB.set(season.foliageTint), season.foliageBlend * 0.22);
+    this._colorA.set(terrain.groundColor);
     this.blendGround.lerp(this._colorA, kColor);
-    this._colorA.set(terrain.groundAltColor).lerp(this._colorB.set(season.foliageTint), season.foliageBlend * 0.28);
+    this._colorA.set(terrain.groundAltColor);
     this.blendGroundAlt.lerp(this._colorA, kColor);
-    this._colorA.set(terrain.hillColor).lerp(this._colorB.set(season.foliageTint), season.foliageBlend * 0.58);
+    this._colorA.set(terrain.hillColor).lerp(this._colorB.set(season.foliageTint), season.foliageBlend * 0.6);
     this.blendHill.lerp(this._colorA, kColor);
 
     this._colorA.set(terrain.propPrimary).lerp(this._colorB.set(season.foliageTint), season.foliageBlend);
@@ -1688,35 +2035,28 @@ export class HorizonDriftEngine {
     this._colorA.set(propDef.trunkColor);
     this.blendTrunkColor.lerp(this._colorA, kColor);
 
-    // Smooth hill silhouette, curvature & shoreline morphing (zero popping)
-    this.blendHillHeight = damp(this.blendHillHeight, terrain.hillHeight, 0.42, dt);
-    this.blendHillFreq = damp(this.blendHillFreq, terrain.hillFreq, 0.36, dt);
-    this.blendCurveScale = damp(this.blendCurveScale, terrain.curveScale, 0.32, dt);
-    this.blendWaterFactor = damp(this.blendWaterFactor, terrain.ambientWater ? 1 : 0, 0.48, dt);
+    // Smooth hill silhouette morphing (zero popping)
+    this.blendHillHeight = damp(this.blendHillHeight, terrain.hillHeight, 0.55, dt);
+    this.blendHillFreq = damp(this.blendHillFreq, terrain.hillFreq, 0.45, dt);
+    this.blendCurveScale = damp(this.blendCurveScale, terrain.curveScale, 0.4, dt);
 
-    // Coastal animated GLSL water fade
-    const targetWaterOp = terrain.ambientWater ? 0.88 : 0;
-    this.waterOpacity = damp(this.waterOpacity, targetWaterOp, 0.52, dt);
+    // Coastal water fade
+    const targetWaterOp = terrain.ambientWater ? 0.85 : 0;
+    this.waterOpacity = damp(this.waterOpacity, targetWaterOp, 0.7, dt);
     if (terrain.ambientWater) {
       this._colorA.set(terrain.ambientWater);
       this.blendWaterColor.lerp(this._colorA, kColor);
     }
     this.waterMesh.visible = this.waterOpacity > 0.02;
-    this.waterShaderMat.uniforms.uTime.value = this.simTime;
-    this.waterShaderMat.uniforms.uOpacity.value = this.waterOpacity;
-    this.waterShaderMat.uniforms.uWaterColor.value.copy(this.blendWaterColor);
-    this.waterShaderMat.uniforms.uSkyColor.value.copy(this.skyShaderMat.uniforms.uHorizonColor.value);
-    this.waterShaderMat.uniforms.uSunColor.value.copy(this.skyShaderMat.uniforms.uSunColor.value);
-    this.waterShaderMat.uniforms.uSunDir.value.copy(this.sunDirVec);
-    this.waterShaderMat.uniforms.uFogColor.value.copy(this.fog.color);
-    this.waterShaderMat.uniforms.uFogDensity.value = this.fog.density;
+    this.waterMat.opacity = this.waterOpacity;
+    this.waterMat.color.copy(this.blendWaterColor);
 
     // Smooth road wetness, roughness modulation, normal relief, and puddle reflection cross-fade
-    this.blendRoadWetness = damp(this.blendRoadWetness, weather.roadWetness, 0.55, dt);
+    this.blendRoadWetness = damp(this.blendRoadWetness, weather.roadWetness, 0.85, dt);
     const targetRough = Math.max(0.28, 1.0 - this.blendRoadWetness * 0.56);
     const targetMetal = this.blendRoadWetness * 0.24;
-    this.blendRoadRoughness = damp(this.blendRoadRoughness, targetRough, 0.8, dt);
-    this.blendRoadMetalness = damp(this.blendRoadMetalness, targetMetal, 0.8, dt);
+    this.blendRoadRoughness = damp(this.blendRoadRoughness, targetRough, 1.0, dt);
+    this.blendRoadMetalness = damp(this.blendRoadMetalness, targetMetal, 1.0, dt);
     this.roadMat.roughness = this.blendRoadRoughness;
     this.roadMat.metalness = this.blendRoadMetalness;
     this.roadMat.aoMapIntensity = 0.85 + this.blendRoadWetness * 0.2;
@@ -1735,7 +2075,7 @@ export class HorizonDriftEngine {
     this.puddleMesh.visible = this.blendRoadWetness > 0.03;
 
     if (this.targetRoadId !== this.activeRoadId) {
-      this.roadFadeAlpha = Math.min(1, this.roadFadeAlpha + dt * 0.24); // ~4.2s silky cross-fade
+      this.roadFadeAlpha = Math.min(1, this.roadFadeAlpha + dt * 0.22); // ~4.5s silky cross-fade
       this.roadOverlayMat.opacity = this.roadFadeAlpha;
       if (this.roadFadeAlpha >= 1) {
         const set = this.getRoadTextureSet(this.targetRoadId);
@@ -1751,48 +2091,46 @@ export class HorizonDriftEngine {
       }
     }
 
-    // Smooth staggered horizon wave prop morph (replaces simultaneous shrink-pop)
+    // Smooth prop biome shrink -> swap -> grow transition (zero pop!)
     if (this.propTargetKind !== this.propCurrentKind) {
-      this.propTransitionWave = Math.max(0, this.propTransitionWave - dt * 0.58);
-      if (this.propTransitionWave <= 0.04 && this.propSwappedAt === 0) {
+      this.propScaleTransition = Math.max(0, this.propScaleTransition - dt * 0.58);
+      if (this.propScaleTransition <= 0.02) {
         const nextDef = getBiomePropDefinition(this.propTargetKind);
         this.trunkMesh.geometry.dispose();
         this.canopyMesh.geometry.dispose();
         this.trunkMesh.geometry = nextDef.trunkGeo;
         this.canopyMesh.geometry = nextDef.canopyGeo;
         this.propCurrentKind = this.propTargetKind;
-        this.propSwappedAt = 1;
       }
-    } else if (this.propTransitionWave < 1) {
-      this.propTransitionWave = Math.min(1, this.propTransitionWave + dt * 0.55);
-      if (this.propTransitionWave >= 0.99) this.propSwappedAt = 0;
+    } else if (this.propScaleTransition < 1) {
+      this.propScaleTransition = Math.min(1, this.propScaleTransition + dt * 0.52);
     }
 
     // Smooth weather particles fade & sizing
-    const targetWOp = weather.id === 'clear' ? 0 : weather.id === 'rain' ? 0.68 : weather.id === 'snow' ? 0.86 : 0.24;
+    const targetWOp = weather.id === 'clear' ? 0 : weather.id === 'rain' ? 0.65 : weather.id === 'snow' ? 0.84 : 0.2;
     const targetWSize = weather.id === 'snow' ? 0.34 : weather.id === 'fog' ? 0.95 : 0.16;
-    this.blendedWeatherOpacity = damp(this.blendedWeatherOpacity, targetWOp, 0.58, dt);
-    this.blendedWeatherSize = damp(this.blendedWeatherSize, targetWSize, 0.8, dt);
+    this.blendedWeatherOpacity = damp(this.blendedWeatherOpacity, targetWOp, 1.0, dt);
+    this.blendedWeatherSize = damp(this.blendedWeatherSize, targetWSize, 1.2, dt);
     this.weatherPoints.visible = this.blendedWeatherOpacity > 0.02;
     this.weatherMat.opacity = this.blendedWeatherOpacity;
     this.weatherMat.size = this.blendedWeatherSize;
     this._colorA.set(weather.id === 'rain' ? 0xcfdce6 : weather.id === 'snow' ? 0xf7fbff : 0xeef2f2);
     this.weatherMat.color.lerp(this._colorA, kColor);
 
-    // Sun, Rim & Hemisphere lights driven smoothly by BOTH Season AND 180s Day-Night Cycle
-    this._colorA.set(season.sunColor).lerp(this._colorB.set(dn.sunLightColor), 1 - dn.daylightFactor * 0.55);
+    // Sun & Hemisphere light driven by BOTH Season AND Day-Night Cycle!
+    this._colorA.set(season.sunColor).lerp(this._colorB.set(dn.sunLightColor), 1 - dn.daylightFactor * 0.6);
     this.blendSunColor.lerp(this._colorA, kGeo);
-    const sunIntTarget = (0.45 + dn.daylightFactor * (season.sunIntensity - 0.35) + dn.twilightFactor * 0.32) * weather.ambientDim;
-    this.blendSunIntensity = damp(this.blendSunIntensity, sunIntTarget, 1.0, dt);
+    const sunIntTarget = (0.35 + dn.daylightFactor * (season.sunIntensity - 0.35)) * weather.ambientDim;
+    this.blendSunIntensity = damp(this.blendSunIntensity, sunIntTarget, 1.4, dt);
     this.sunLight.color.copy(this.blendSunColor);
     this.sunLight.intensity = this.blendSunIntensity;
 
-    this._colorA.set(season.hemiSky).lerp(this._colorB.set('#283c66'), 1 - dn.daylightFactor);
+    this._colorA.set(season.hemiSky).lerp(this._colorB.set('#223059'), 1 - dn.daylightFactor);
     this.blendHemiSky.lerp(this._colorA, kGeo);
-    this._colorA.set(season.hemiGround).lerp(this._colorB.set('#18212b'), 1 - dn.daylightFactor);
+    this._colorA.set(season.hemiGround).lerp(this._colorB.set('#141c24'), 1 - dn.daylightFactor);
     this.blendHemiGround.lerp(this._colorA, kGeo);
-    const hemiIntTarget = (0.36 + dn.daylightFactor * (season.hemiIntensity - 0.25)) * (0.88 + weather.ambientDim * 0.12);
-    this.blendHemiIntensity = damp(this.blendHemiIntensity, hemiIntTarget, 1.0, dt);
+    const hemiIntTarget = (0.28 + dn.daylightFactor * (season.hemiIntensity - 0.28)) * (0.9 + weather.ambientDim * 0.1);
+    this.blendHemiIntensity = damp(this.blendHemiIntensity, hemiIntTarget, 1.4, dt);
     this.hemiLight.color.copy(this.blendHemiSky);
     this.hemiLight.groundColor.copy(this.blendHemiGround);
     this.hemiLight.intensity = this.blendHemiIntensity;
@@ -1805,48 +2143,166 @@ export class HorizonDriftEngine {
     this.sunDirVec.set(sunX, Math.max(-20, sunY), sunZ).normalize();
     this.sunDiscMesh.position.set(anchorPos.x + sunX, anchorPos.y + sunY, anchorPos.z + sunZ);
     this.sunDiscMesh.lookAt(anchorPos);
-    this.sunDiscMat.opacity = Math.max(0, Math.min(0.96, (dn.sunElevation + 0.08) * 3));
-    this.sunDiscMat.color.set(dn.sunLightColor);
+    this.sunDiscMat.opacity = Math.max(0, Math.min(0.95, (dn.sunElevation + 0.08) * 3));
+    this.sunDiscMat.color.set(dn.twilightFactor > 0.35 ? '#ffb06b' : '#fff4c4');
 
     this.moonDiscMesh.position.set(anchorPos.x - sunX, anchorPos.y - sunY, anchorPos.z + sunZ);
     this.moonDiscMesh.lookAt(anchorPos);
-    this.moonDiscMat.opacity = dn.starOpacity * 0.92;
+    this.moonDiscMat.opacity = dn.starOpacity * 0.9;
 
     this.starPoints.position.set(anchorPos.x, anchorPos.y, anchorPos.z);
     this.starMat.opacity = dn.starOpacity * 0.92;
 
-    // Texel-snapped directional shadow target minimises shadow edge crawl while moving
-    const snapX = Math.round(anchorPos.x * 2) / 2;
-    const snapZ = Math.round(anchorPos.z * 2) / 2;
-    this.sunLight.position.set(snapX + sunX * 0.22, anchorPos.y + Math.max(18, sunY * 0.25), snapZ + 18);
-    this.sunLight.target.position.set(snapX, anchorPos.y, snapZ - 16);
+    this.sunLight.position.set(anchorPos.x + sunX * 0.22, anchorPos.y + Math.max(18, sunY * 0.25), anchorPos.z + 18);
+    this.sunLight.target.position.set(anchorPos.x, anchorPos.y, anchorPos.z - 16);
 
-    // Opposite rim light highlights silhouettes during golden hour, rain & moonlit night
-    this._colorA.set(dn.twilightFactor > 0.25 ? '#ffc48a' : dn.daylightFactor > 0.35 ? '#9fc8f2' : '#7ba0dc');
-    this.rimLight.color.lerp(this._colorA, kGeo);
-    this.rimLight.intensity = 0.38 + dn.twilightFactor * 0.45 + (1 - dn.daylightFactor) * 0.28;
-    this.rimLight.position.set(anchorPos.x - sunX * 0.16, anchorPos.y + 18, anchorPos.z - 42);
+    // Smooth cool counter-rim light lifts bike chrome & mountain silhouettes at dusk/night
+    this.rimLight.position.set(anchorPos.x - sunX * 0.18, anchorPos.y + 20, anchorPos.z - 28);
+    this.rimLight.color.set(dn.daylightFactor > 0.3 ? '#96c2ef' : '#5e83c7');
+    this.rimLight.intensity = (0.34 + dn.twilightFactor * 0.3 + (1 - dn.daylightFactor) * 0.18) * (0.75 + weather.ambientDim * 0.25);
+
+    // Dynamic headlamp SpotLight illuminating road surface & hazards cleanly at dusk/night
+    const lampStrength = Math.max(dn.headlightFactor, weather.id === 'fog' ? 0.55 : weather.id === 'rain' ? 0.4 : 0);
+    this.headlampSpot.intensity = lampStrength * (this.screenState === 'playing' ? 58 : 30);
+    this.headlampSpot.position.set(anchorPos.x, anchorPos.y + 1.05, anchorPos.z - 0.85);
+    const lookX = anchorPos.x + Math.sin(-this.playerState.steerAngle * 0.9) * 14 + this.playerState.leanAngle * 6;
+    this.headlampTarget.position.set(lookX, anchorPos.y - 0.3, anchorPos.z - 26);
 
     const targetCloud =
       weather.id === 'rain' ? 0.9 : weather.id === 'fog' ? 0.75 : weather.id === 'snow' ? 0.8 : 0.34;
-    this.blendCloudCover = damp(this.blendCloudCover, targetCloud, 0.48, dt);
+    this.blendCloudCover = damp(this.blendCloudCover, targetCloud, 0.42, dt);
+
+    // Occasional soft lightning flash in heavy rain
+    if (weather.id === 'rain' && this.screenState === 'playing') {
+      this.lightningCooldown -= dt;
+      if (this.lightningCooldown <= 0) {
+        this.lightningFlash = 0.75 + Math.random() * 0.25;
+        this.lightningCooldown = 14 + Math.random() * 20;
+      }
+    }
+    this.lightningFlash = Math.max(0, this.lightningFlash - dt * 2.6);
+    if (this.lightningFlash > 0.01) {
+      this.hemiLight.intensity += this.lightningFlash * 0.85;
+      this.fog.color.lerp(this._colorB.set('#d5e6ff'), this.lightningFlash * 0.32);
+    }
+
+    // Distant horizon silhouette ring tinted toward blended horizon fog & dimmed at night
+    this.horizonRing.position.set(anchorPos.x, anchorPos.y - 6, anchorPos.z);
+    this._colorA.copy(this.blendFogColor).lerp(this.blendHill, 0.32);
+    this.horizonRingMat.color.copy(this._colorA);
+    this.horizonRingMat.opacity = Math.max(0.18, Math.min(0.55, 0.46 - this.blendFogDensity * 22));
+
+    // Golden sunshafts during mist / twilight (soft additive light haze plane)
+    const shaftTarget =
+      (weather.id === 'fog' ? 0.14 : 0) + (dn.twilightFactor > 0.25 ? dn.twilightFactor * 0.16 : 0);
+    this.sunshaftOpacity = damp(this.sunshaftOpacity, shaftTarget * (1 - this.inTunnelFactor), 1.4, dt);
+    this.sunshaftMat.uniforms.uOpacity.value = this.sunshaftOpacity;
+    this.sunshaftCone.visible = this.sunshaftOpacity > 0.01;
+    if (this.sunshaftCone.visible) {
+      this.sunshaftCone.position.set(anchorPos.x + sunX * 0.18, anchorPos.y + 28, anchorPos.z - 150);
+    }
+
+    // Distant rain curtain on horizon during wet/rain weather
+    const curtainTarget = weather.id === 'rain' ? 0.24 : 0;
+    this.rainCurtainMat.opacity = damp(this.rainCurtainMat.opacity, curtainTarget, 0.8, dt);
+    this.rainCurtain.visible = this.rainCurtainMat.opacity > 0.01;
+    if (this.rainCurtain.visible) {
+      this.rainCurtain.position.set(anchorPos.x, anchorPos.y + 18, anchorPos.z - 120);
+      this.rainCurtainMat.color.copy(this.blendFogColor).multiplyScalar(0.88);
+    }
+
     this.syncSkyShaderUniforms(dn);
   }
 
-  private computeTerrainHeightOffset(s: number, dist: number, dir: number, waterFactor: number): number {
-    const rawFrac = Math.max(0, (dist - (ROAD_HALF_WIDTH + 1.1)) / TERRAIN_HALF_SPAN);
-    if (rawFrac <= 0.001) return -0.09;
-    const frac = Math.min(1, Math.pow(rawFrac, 1.24));
-    const ridge1 = Math.sin(s * this.blendHillFreq + dir * 1.45) * Math.cos(dist * 0.048);
-    const ridge2 = Math.sin(s * this.blendHillFreq * 2.15 + dist * 0.072 + dir * 0.8) * 0.36;
-    const ridge3 = Math.cos(s * this.blendHillFreq * 3.8 - dist * 0.11) * 0.14;
-    const sculptural = (ridge1 + ridge2 + ridge3) * this.blendHillHeight;
-    const landHeight = Math.max(-1.8, sculptural * frac) + frac * frac * this.blendHillHeight * 0.62;
-    if (dir === 1 && waterFactor > 0.001) {
-      const seaDrop = -Math.min(7.5, frac * 10.5) - 0.35;
-      return landHeight + (seaDrop - landHeight) * waterFactor;
+  private getOrCreateTerrainLandmark(kind: TerrainLandmarkKind): TerrainLandmarkRig {
+    let rig = this.terrainLandmarkCache.get(kind);
+    if (!rig) {
+      rig = createTerrainLandmark(kind, ROAD_HALF_WIDTH);
+      rig.group.visible = false;
+      this.scene.add(rig.group);
+      this.terrainLandmarkCache.set(kind, rig);
     }
-    return landHeight;
+    return rig;
+  }
+
+  private recordWorldDiscovery(terrainId?: string, roadId?: string, landmarkKind?: TerrainLandmarkKind): void {
+    let changed = false;
+    const payload: JournalDiscoveryPayload = {};
+    if (terrainId && !this.discoveredTerrainsSet.has(terrainId)) {
+      this.discoveredTerrainsSet.add(terrainId);
+      payload.terrainId = terrainId;
+      changed = true;
+    }
+    if (roadId && !this.discoveredRoadsSet.has(roadId)) {
+      this.discoveredRoadsSet.add(roadId);
+      payload.roadId = roadId;
+      changed = true;
+    }
+    if (landmarkKind && !this.discoveredLandmarksSet.has(landmarkKind)) {
+      this.discoveredLandmarksSet.add(landmarkKind);
+      payload.landmarkKind = landmarkKind;
+      const meta = getLandmarkForTerrain(this.world.terrainId);
+      const evt: JournalEvent = {
+        kind: 'landmark',
+        title: meta.name,
+        subtitle: 'LANDMARK DISCOVERED',
+        seq: ++this.journalSeq,
+      };
+      this.lastJournalEvent = evt;
+      this.journalEventTimer = 3.2;
+      payload.event = evt;
+      this.audio.playComboCue('checkpoint');
+      changed = true;
+    }
+    if (changed) {
+      this.callbacks.onJournalDiscovery?.(payload);
+    }
+  }
+
+  private checkRouteStamps(cleanRaceFinish = false): void {
+    const newStamps = evaluateNewRouteStamps({
+      existingStamps: Array.from(this.earnedStampsSet),
+      weatherId: this.world.weatherId,
+      nightFactor: this.currentNightFactor,
+      discoveredLandmarksCount: this.discoveredLandmarksSet.size,
+      discoveredTerrainsCount: this.discoveredTerrainsSet.size,
+      cleanRaceFinish,
+    });
+    if (newStamps.length > 0) {
+      newStamps.forEach((id) => this.earnedStampsSet.add(id));
+      const evt: JournalEvent = {
+        kind: 'stamp',
+        title: newStamps[0].replace(/-/g, ' ').toUpperCase(),
+        subtitle: 'ROUTE STAMP EARNED',
+        seq: ++this.journalSeq,
+      };
+      this.lastJournalEvent = evt;
+      this.journalEventTimer = 3.2;
+      this.audio.playChime('upgrade');
+      this.callbacks.onJournalDiscovery?.({ newStamps, event: evt });
+    }
+  }
+
+  private computeTerrainHeightOffset(s: number, dist: number, dir: number, hasWater: boolean): number {
+    const edgeStart = ROAD_HALF_WIDTH + 0.5;
+    if (dist <= edgeStart) return -0.09;
+    const rawFrac = Math.max(0, (dist - edgeStart) / TERRAIN_HALF_SPAN);
+    const frac = Math.min(1, Math.pow(rawFrac, 1.18));
+
+    // Gentle roadside shoulder berm dipping into sculpted valley and multi-octave mountain ridges
+    const berm = Math.sin(Math.min(1, rawFrac * 7.5) * Math.PI) * 0.38;
+    const f = this.blendHillFreq;
+    const h = this.blendHillHeight;
+    const primary = Math.sin(s * f + dir * 1.35) * Math.cos(dist * 0.048);
+    const secondary = Math.sin(s * f * 2.15 + dist * 0.072 + dir * 0.8) * 0.38;
+    // Ridged octave creates crisp alpine peaks & canyon walls along the distant horizon
+    const ridge = (1 - Math.abs(Math.sin(s * f * 0.72 + dist * 0.022 + dir * 2.1))) * 0.85;
+    const macroWave = (primary + secondary) * h + ridge * ridge * h * 0.95 * Math.pow(frac, 1.35);
+
+    if (hasWater && dir === 1) {
+      return -Math.min(8.2, frac * 11.5) - 0.35 + berm * 0.25;
+    }
+    return Math.max(-2.2, macroWave * frac) + frac * frac * h * 0.65 - berm;
   }
 
   private updateFinishGantryPosition(): void {
@@ -1864,7 +2320,8 @@ export class HorizonDriftEngine {
   }
 
   private updateRoadAndTerrain(focusS: number): void {
-    const waterFactor = this.blendWaterFactor;
+    const terrain = getTerrain(this.world.terrainId);
+    const hasWater = Boolean(terrain.ambientWater);
 
     const roadPos = this.roadGeo.attributes.position as THREE.BufferAttribute;
     const roadUv = this.roadGeo.attributes.uv as THREE.BufferAttribute;
@@ -1877,17 +2334,6 @@ export class HorizonDriftEngine {
     const startS = Math.floor((focusS - ROAD_LOOKBACK) / 2) * 2;
     const stepS = (ROAD_LOOKBACK + ROAD_LOOKAHEAD) / ROAD_SEGMENTS;
     const cols = TERRAIN_SIDE_VERTS * 2;
-
-    // Scenic rocky cliff / sandy beach & snow/sunlit peak tint targets
-    const rockR = 0.44;
-    const rockG = 0.42;
-    const rockB = 0.39;
-    const peakR = 0.90;
-    const peakG = 0.91;
-    const peakB = 0.94;
-    const sandR = 0.78;
-    const sandG = 0.72;
-    const sandB = 0.56;
 
     for (let i = 0; i <= ROAD_SEGMENTS; i++) {
       const s = startS + i * stepS;
@@ -1917,45 +2363,50 @@ export class HorizonDriftEngine {
           const dist = ROAD_HALF_WIDTH - 0.1 + frac * frac * TERRAIN_HALF_SPAN;
           const wx = cx + nx * dist * dir;
           const wz = cz + nz * dist * dir;
-          const hOff = this.computeTerrainHeightOffset(s, dist, dir, waterFactor);
-          const wy = cy + hOff;
+          const wy = cy + this.computeTerrainHeightOffset(s, dist, dir, hasWater);
 
           const vIdx = i * cols + baseOffset + c;
           terrPos.setXYZ(vIdx, wx, wy, wz);
           terrUv.setXY(vIdx, dir * dist * 0.14, s * 0.14);
           terrUv1.setXY(vIdx, dir * dist * 0.09, s * 0.09);
 
-          // Multi-layer biome painting: verge AO -> meadow patches -> hill tint -> rocky cliff slopes -> sunlit crests
-          const vergeAo = 0.80 + Math.min(1, frac * 6.5) * 0.20;
-          const patch = (Math.sin(s * 0.055 + c * 1.15 + side * 2.1) + Math.cos(s * 0.029 - dist * 0.04) * 0.5 + 1.5) / 3;
-          let cr = (this.blendGround.r + (this.blendGroundAlt.r - this.blendGround.r) * patch) * vergeAo;
-          let cg = (this.blendGround.g + (this.blendGroundAlt.g - this.blendGround.g) * patch) * vergeAo;
-          let cb = (this.blendGround.b + (this.blendGroundAlt.b - this.blendGround.b) * patch) * vergeAo;
+          // Rich saturated biome splatting: deep verge AO -> lush meadow/ground -> sculpted rock strata -> natural ridge depth
+          const relY = wy - cy;
+          const vergeAo = 0.74 + Math.min(1, frac * 6.5) * 0.26;
+          const patchA = (Math.sin(s * 0.055 + dist * 0.06 + side * 2.1) + 1) * 0.5;
+          const patchB = (Math.cos(s * 0.13 - dist * 0.09) + 1) * 0.5;
+          const patch = patchA * 0.65 + patchB * 0.35;
 
+          // Deepen slightly so directional sun + hemi + fog never wash grass/hills out to pastel white
+          const toneScale = 0.66;
+          let cr = (this.blendGround.r + (this.blendGroundAlt.r - this.blendGround.r) * patch) * vergeAo * toneScale;
+          let cg = (this.blendGround.g + (this.blendGroundAlt.g - this.blendGround.g) * patch) * vergeAo * toneScale;
+          let cb = (this.blendGround.b + (this.blendGroundAlt.b - this.blendGround.b) * patch) * vergeAo * toneScale;
+
+          // Blend smoothly into mid/distant hill biome color
           const hf = Math.min(1, frac * 1.12);
-          cr += (this.blendHill.r - cr) * hf;
-          cg += (this.blendHill.g - cg) * hf;
-          cb += (this.blendHill.b - cb) * hf;
+          const hr = this.blendHill.r * 0.62;
+          const hg = this.blendHill.g * 0.62;
+          const hb = this.blendHill.b * 0.62;
+          cr += (hr - cr) * hf;
+          cg += (hg - cg) * hf;
+          cb += (hb - cb) * hf;
 
-          // Cliff rock strata on steep rising flanks
-          const slopeBlend = Math.max(0, Math.min(0.62, (hOff - 4.0) * 0.032)) * Math.max(0, 1 - Math.abs(hOff - 14) * 0.04);
-          cr = cr + (rockR - cr) * slopeBlend;
-          cg = cg + (rockG - cg) * slopeBlend;
-          cb = cb + (rockB - cb) * slopeBlend;
+          // Layered geological rock strata on mid-to-high slopes (natural earthy slate/ochre, not white!)
+          const strata = Math.sin(relY * 0.95 + s * 0.035) * 0.5 + 0.5;
+          const slopeMask = Math.max(0, Math.min(0.72, (relY - 3.2) / 16)) * (0.45 + strata * 0.55);
+          const rockR = hr * 0.78 + 0.06;
+          const rockG = hg * 0.74 + 0.05;
+          const rockB = hb * 0.72 + 0.05;
+          cr += (rockR - cr) * slopeMask * 0.6;
+          cg += (rockG - cg) * slopeMask * 0.6;
+          cb += (rockB - cb) * slopeMask * 0.6;
 
-          // Sunlit pale / snowy peak crests on tallest ridges
-          const peakBlend = Math.max(0, Math.min(0.55, (hOff - Math.max(10, this.blendHillHeight * 0.72)) * 0.065));
-          cr = cr + (peakR - cr) * peakBlend;
-          cg = cg + (peakG - cg) * peakBlend;
-          cb = cb + (peakB - cb) * peakBlend;
-
-          // Warm coastal sand near dropping shorelines
-          if (dir === 1 && waterFactor > 0.05 && hOff < -0.5) {
-            const sandBlend = Math.min(0.82, waterFactor * ((-hOff - 0.5) * 0.35));
-            cr = cr + (sandR - cr) * sandBlend;
-            cg = cg + (sandG - cg) * sandBlend;
-            cb = cb + (sandB - cb) * sandBlend;
-          }
+          // Subtle cooler valley shadow vs slightly lighter sunlit upper ridges (preserves deep saturation!)
+          const ridgeLift = Math.max(0, Math.min(1, (relY - this.blendHillHeight * 0.58) / Math.max(6, this.blendHillHeight)));
+          cr = cr * (0.94 + ridgeLift * 0.14);
+          cg = cg * (0.95 + ridgeLift * 0.12);
+          cb = cb * (0.96 + ridgeLift * 0.14);
 
           terrCol.setXYZ(vIdx, cr, cg, cb);
         }
@@ -1987,10 +2438,10 @@ export class HorizonDriftEngine {
   }
 
   private updatePropsAndPosts(focusS: number, forceRefresh: boolean): void {
-    const waterFactor = this.blendWaterFactor;
-    const hasWater = waterFactor > 0.35;
+    const terrain = getTerrain(this.world.terrainId);
+    const hasWater = Boolean(terrain.ambientWater);
     const startSlot = Math.floor((focusS - 22) / PROP_SPACING);
-    const shouldRefreshAll = forceRefresh || this.propTransitionWave < 0.999;
+    const shouldRefreshAll = forceRefresh || this.propScaleTransition < 0.999;
 
     for (let i = 0; i < PROP_COUNT; i++) {
       const slot = startSlot + ((i - (startSlot % PROP_COUNT) + PROP_COUNT) % PROP_COUNT);
@@ -2003,8 +2454,8 @@ export class HorizonDriftEngine {
       const h3 = this.hash(slot * 11.43);
 
       const side = h1 > 0.5 ? 1 : -1;
-      const lateral = ROAD_HALF_WIDTH + 4.4 + h2 * 34;
-      const adjustedLateral = hasWater && side === 1 ? -(ROAD_HALF_WIDTH + 4.2 + h2 * 26) : lateral * side;
+      const lateral = ROAD_HALF_WIDTH + 4.4 + h2 * 28;
+      const adjustedLateral = hasWater && side === 1 ? -(ROAD_HALF_WIDTH + 4.2 + h2 * 22) : lateral * side;
 
       const cx = roadCenterX(s, this.blendCurveScale);
       const cy = roadElevationY(s);
@@ -2017,15 +2468,12 @@ export class HorizonDriftEngine {
       const wz = -s + nz * adjustedLateral;
       const absLat = Math.abs(adjustedLateral);
       const dir = adjustedLateral >= 0 ? 1 : -1;
-      const wy = cy + this.computeTerrainHeightOffset(s, absLat, dir, waterFactor) - 0.42;
+      const wy = cy + this.computeTerrainHeightOffset(s, absLat, dir, hasWater) - 0.42;
 
-      // Staggered horizon morph wave so distant props smoothly settle/rise during biome shifts
-      const distNorm = Math.max(0, Math.min(1, (s - focusS) / 220));
-      const waveLocal = Math.max(0.001, Math.min(1, this.propTransitionWave * 1.45 - (1 - distNorm) * 0.45));
-      const scale = (0.85 + h3 * 0.72) * waveLocal;
+      const scale = (0.85 + h3 * 0.65) * Math.max(0.001, this.propScaleTransition);
       this._dummy.position.set(wx, wy, wz);
       this._dummy.rotation.set(0, h1 * Math.PI * 2, 0);
-      this._dummy.scale.set(scale, scale * (0.88 + h2 * 0.34), scale);
+      this._dummy.scale.set(scale, scale * (0.88 + h2 * 0.32), scale);
       this._dummy.updateMatrix();
 
       this.trunkMesh.setMatrixAt(i, this._dummy.matrix);
@@ -2069,29 +2517,43 @@ export class HorizonDriftEngine {
     }
     this.postMesh.instanceMatrix.needsUpdate = true;
 
-    // Continuous low racing guardrails visually framing hard lane bounds in racing modes
-    if (this.guardrailMesh.visible) {
-      const railBase = Math.floor((focusS - 16) / GUARDRAIL_SPACING);
-      for (let i = 0; i < GUARDRAIL_COUNT; i++) {
-        const slot = railBase + Math.floor(i / 2);
+    // Continuous brushed-steel edge guardrails in Competitive & Time Trial modes
+    const showRails = this.mode !== 'endless';
+    this.railMesh.visible = showRails;
+    if (showRails) {
+      const railSpacing = 7.2;
+      const baseRail = Math.floor((focusS - 18) / railSpacing);
+      for (let i = 0; i < 64; i++) {
+        const slot = baseRail + Math.floor(i / 2);
         const side = i % 2 === 0 ? -1 : 1;
-        const s = slot * GUARDRAIL_SPACING;
-        const cx = roadCenterX(s, this.blendCurveScale);
-        const cy = roadElevationY(s);
-        const tx = roadTangentX(s, this.blendCurveScale);
-        const sy = roadSlopeY(s);
+        const s0 = slot * railSpacing;
+        const s1 = s0 + railSpacing;
+        const sm = s0 + railSpacing * 0.5;
+        const cx0 = roadCenterX(s0, this.blendCurveScale);
+        const cy0 = roadElevationY(s0);
+        const cx1 = roadCenterX(s1, this.blendCurveScale);
+        const cy1 = roadElevationY(s1);
+        const tx = roadTangentX(sm, this.blendCurveScale);
         const len = Math.hypot(tx, 1);
         const nx = 1 / len;
         const nz = tx / len;
-        const wx = cx + nx * (ROAD_HALF_WIDTH + 0.14) * side;
-        const wz = -s + nz * (ROAD_HALF_WIDTH + 0.14) * side;
-        this._dummy.position.set(wx, cy, wz);
-        this._dummy.rotation.set(Math.atan(sy), -Math.atan2(tx, 1), 0);
+        const wx0 = cx0 + nx * (ROAD_HALF_WIDTH + 0.16) * side;
+        const wz0 = -s0 + nz * (ROAD_HALF_WIDTH + 0.16) * side;
+        const wx1 = cx1 + nx * (ROAD_HALF_WIDTH + 0.16) * side;
+        const wz1 = -s1 + nz * (ROAD_HALF_WIDTH + 0.16) * side;
+        const mx = (wx0 + wx1) * 0.5;
+        const my = (cy0 + cy1) * 0.5 + 0.48;
+        const mz = (wz0 + wz1) * 0.5;
+        const yaw = -Math.atan2(wx1 - wx0, -(wz1 - wz0));
+        const pitch = Math.atan2(cy1 - cy0, Math.hypot(wx1 - wx0, wz1 - wz0));
+        this._dummy.position.set(mx, my, mz);
+        this._dummy.rotation.order = 'YXZ';
+        this._dummy.rotation.set(pitch, yaw, 0);
         this._dummy.scale.set(1, 1, 1);
         this._dummy.updateMatrix();
-        this.guardrailMesh.setMatrixAt(i, this._dummy.matrix);
+        this.railMesh.setMatrixAt(i, this._dummy.matrix);
       }
-      this.guardrailMesh.instanceMatrix.needsUpdate = true;
+      this.railMesh.instanceMatrix.needsUpdate = true;
     }
 
     // Secondary low roadside shrubs/tufts along embankments for crisp FPV parallax
@@ -2102,7 +2564,7 @@ export class HorizonDriftEngine {
       const h1 = this.hash(slot * 5.13 + 17);
       const h2 = this.hash(slot * 9.27 + 3);
       const side = h1 > 0.5 ? 1 : -1;
-      const lat = ROAD_HALF_WIDTH + 1.55 + h2 * 4.4;
+      const lat = ROAD_HALF_WIDTH + 1.55 + h2 * 3.8;
       const adjLat = hasWater && side === 1 ? -(ROAD_HALF_WIDTH + 1.45 + h2 * 3.2) : lat * side;
       const cx = roadCenterX(s, this.blendCurveScale);
       const cy = roadElevationY(s);
@@ -2111,8 +2573,8 @@ export class HorizonDriftEngine {
       const nx = 1 / len;
       const nz = tx / len;
       const dir = adjLat >= 0 ? 1 : -1;
-      const wy = cy + this.computeTerrainHeightOffset(s, Math.abs(adjLat), dir, waterFactor) - 0.16;
-      const sc = 0.68 + h2 * 0.66;
+      const wy = cy + this.computeTerrainHeightOffset(s, Math.abs(adjLat), dir, hasWater) - 0.16;
+      const sc = 0.68 + h2 * 0.62;
       this._dummy.position.set(cx + nx * adjLat, wy, -s + nz * adjLat);
       this._dummy.rotation.set(0, h1 * Math.PI * 2, 0);
       this._dummy.scale.set(sc, sc * (0.78 + h1 * 0.4), sc);
@@ -2148,6 +2610,260 @@ export class HorizonDriftEngine {
     }
     for (let i = used; i < HAZARD_MESH_POOL; i++) {
       this.hazardMeshes[i].visible = false;
+    }
+  }
+
+  private updateWorldLandmarksAndTunnels(focusS: number, dt: number): void {
+    const terrain = getTerrain(this.world.terrainId);
+    const hasWater = Boolean(terrain.ambientWater);
+    const lampGlow = Math.max(this.currentNightFactor, this.inTunnelFactor * 0.5);
+    this.lampBulbMat.emissiveIntensity = lampGlow * 2.6;
+
+    // Auto-illuminating roadside street lamps spaced cleanly along right/left alternating
+    const lampSpacing = 38;
+    const baseLamp = Math.floor((focusS - 20) / lampSpacing);
+    for (let i = 0; i < 18; i++) {
+      const slot = baseLamp + i;
+      const s = slot * lampSpacing;
+      const side = slot % 2 === 0 ? -1 : 1;
+      const cx = roadCenterX(s, this.blendCurveScale);
+      const cy = roadElevationY(s);
+      const tx = roadTangentX(s, this.blendCurveScale);
+      const len = Math.hypot(tx, 1);
+      const nx = 1 / len;
+      const nz = tx / len;
+      const wx = cx + nx * (ROAD_HALF_WIDTH + 1.45) * side;
+      const wz = -s + nz * (ROAD_HALF_WIDTH + 1.45) * side;
+      this._dummy.position.set(wx, cy, wz);
+      this._dummy.rotation.set(0, -Math.atan2(tx, 1) + (side === 1 ? Math.PI : 0), 0);
+      this._dummy.scale.set(1, 1, 1);
+      this._dummy.updateMatrix();
+      this.lampPoleMesh.setMatrixAt(i, this._dummy.matrix);
+      this.lampBulbMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    this.lampPoleMesh.instanceMatrix.needsUpdate = true;
+    this.lampBulbMesh.instanceMatrix.needsUpdate = true;
+
+    // 16 bespoke terrain-specific animated landmarks (one per biome, lazy-cached)
+    const lmMeta = getLandmarkForTerrain(this.world.terrainId);
+    const lmRig = this.getOrCreateTerrainLandmark(lmMeta.kind);
+    if (this.activeLandmarkKind !== lmMeta.kind) {
+      if (this.activeLandmarkKind) {
+        const prevRig = this.terrainLandmarkCache.get(this.activeLandmarkKind);
+        if (prevRig) prevRig.group.visible = false;
+      }
+      this.activeLandmarkKind = lmMeta.kind;
+    }
+    const lmSpacing = 310;
+    const slot = Math.max(0, Math.floor((focusS + 40) / lmSpacing));
+    const s = slot * lmSpacing + 145;
+    const isAhead = s - focusS > -28 && s - focusS < 260;
+    const keepClearOfFinish = this.targetDistanceMeters <= 0 || s < this.targetDistanceMeters - 70;
+    const showLm = isAhead && keepClearOfFinish;
+    lmRig.group.visible = showLm;
+    this.activeLandmarkName = showLm ? lmMeta.name : '';
+    if (showLm) {
+      const cx = roadCenterX(s, this.blendCurveScale);
+      const cy = roadElevationY(s);
+      const tx = roadTangentX(s, this.blendCurveScale);
+      const len = Math.hypot(tx, 1);
+      const nx = 1 / len;
+      const nz = tx / len;
+      if (lmMeta.straddlesRoad) {
+        lmRig.group.position.set(cx, cy, -s);
+        lmRig.group.rotation.y = -Math.atan2(tx, 1);
+      } else {
+        const side = slot % 2 === 0 ? -1 : 1;
+        const lateral = hasWater && side === 1 && lmMeta.kind !== 'overwater-bungalow' && lmMeta.kind !== 'nordic-boathouse' && lmMeta.kind !== 'lighthouse'
+          ? -(26 + (slot % 2) * 8)
+          : side * (24 + (slot % 2) * 7);
+        const wx = cx + nx * lateral;
+        const wz = -s + nz * lateral;
+        const wy = cy + this.computeTerrainHeightOffset(s, Math.abs(lateral), lateral >= 0 ? 1 : -1, hasWater) - 0.8;
+        lmRig.group.position.set(wx, wy, wz);
+        lmRig.group.rotation.y = side * -0.45;
+      }
+
+      if (lmRig.glowMat) lmRig.glowMat.emissiveIntensity = 0.25 + this.currentNightFactor * 2.5;
+      if (lmRig.beamGroup && lmRig.beamMat) {
+        lmRig.beamGroup.rotation.y += dt * 0.9;
+        const beamVis = Math.max(
+          0,
+          Math.min(0.42, this.currentNightFactor * 0.34 + (this.world.weatherId === 'fog' ? 0.16 : 0)),
+        );
+        lmRig.beamMat.uniforms.uOpacity.value = beamVis;
+        lmRig.beamGroup.visible = beamVis > 0.02;
+      }
+      if (lmRig.spinAxis) {
+        const axis = lmRig.spinAxisType ?? 'z';
+        lmRig.spinAxis.rotation[axis] += dt * 0.85;
+      }
+      if (lmRig.gondola) {
+        lmRig.gondola.position.x = Math.sin(this.simTime * 0.6) * 8.5;
+        lmRig.gondola.position.y = 15.2 - lmRig.gondola.position.x * 0.14;
+      }
+      if (lmRig.boat) {
+        lmRig.boat.position.x = Math.sin(this.simTime * 0.38) * 3.8;
+        lmRig.boat.rotation.z = Math.sin(this.simTime * 1.4) * 0.08;
+      }
+      if (lmRig.blinkMat) {
+        const on = Math.sin(this.simTime * 4.2) > 0.1;
+        lmRig.blinkMat.color.setHex(on ? 0x52ffe0 : 0x165e52);
+      }
+      if (lmRig.smokePuffs) {
+        lmRig.smokePuffs.forEach((p) => {
+          const ud = p.userData as { baseX: number; baseY: number; baseZ: number; offset: number };
+          const phase = (this.simTime * 0.38 + ud.offset) % 1;
+          p.position.set(ud.baseX + Math.sin(this.simTime + ud.offset * 6) * 0.65, ud.baseY + phase * 6.5, ud.baseZ);
+          p.scale.setScalar(0.65 + phase * 1.25);
+          (p.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.4;
+        });
+      }
+
+      if (this.screenState === 'playing' && s - focusS < 115 && s - focusS > -10) {
+        this.recordWorldDiscovery(undefined, undefined, lmMeta.kind);
+      }
+    }
+
+    // Distant wildlife silhouettes trotting peacefully along treeline
+    const showDeer = !hasWater && this.world.terrainId !== 'volcanic-highlands' && this.world.terrainId !== 'golden-desert' && this.inTunnelFactor < 0.1;
+    this.deerGroup.forEach((deer, idx) => {
+      deer.visible = showDeer;
+      if (!showDeer) return;
+      const d = this.deerData[idx];
+      d.s += d.speed * dt;
+      if (d.s < focusS - 18 || d.s > focusS + 190) {
+        d.s = focusS + 120 + Math.random() * 65;
+        d.side = Math.random() < 0.5 ? -1 : 1;
+        d.lat = 15 + Math.random() * 9;
+      }
+      const cx = roadCenterX(d.s, this.blendCurveScale);
+      const cy = roadElevationY(d.s);
+      const tx = roadTangentX(d.s, this.blendCurveScale);
+      const len = Math.hypot(tx, 1);
+      const wx = cx + (d.side * d.lat) / len;
+      const wz = -d.s + (d.side * d.lat * tx) / len;
+      const wy = cy + this.computeTerrainHeightOffset(d.s, d.lat, d.side, false) + Math.abs(Math.sin(this.simTime * 5 + d.phase)) * 0.18;
+      deer.position.set(wx, wy, wz);
+      deer.rotation.y = Math.atan2(-tx, -1);
+    });
+
+    // Firefly motes drifting softly at dusk/night in lush biomes
+    const fireflyBiome = ['alpine-meadow', 'pine-forest', 'cherry-blossom-valley', 'bamboo-grove', 'lavender-hills', 'autumn-maple-woods', 'emerald-rice-terraces', 'birch-lakefront'].includes(this.world.terrainId);
+    const ffTarget = fireflyBiome && this.currentNightFactor > 0.35 ? Math.min(0.85, (this.currentNightFactor - 0.3) * 1.3) : 0;
+    this.fireflyMat.opacity = damp(this.fireflyMat.opacity, ffTarget, 1.4, dt);
+    this.fireflyPoints.visible = this.fireflyMat.opacity > 0.02;
+    if (this.fireflyPoints.visible) {
+      const fAttr = this.fireflyGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < this.fireflyPos.length / 3; i++) {
+        this.fireflyPos[i * 3] += Math.sin(this.simTime * 1.2 + i) * 0.8 * dt;
+        this.fireflyPos[i * 3 + 1] += Math.cos(this.simTime * 1.6 + i * 1.7) * 0.45 * dt;
+        this.fireflyPos[i * 3 + 2] += this.playerState.speed * 0.25 * dt;
+        if (this.fireflyPos[i * 3 + 2] > -focusS + 8) {
+          this.fireflyPos[i * 3] = roadCenterX(focusS + 25, this.blendCurveScale) + (Math.random() - 0.5) * 34;
+          this.fireflyPos[i * 3 + 1] = roadElevationY(focusS + 25) + 0.8 + Math.random() * 3.8;
+          this.fireflyPos[i * 3 + 2] = -focusS - 18 - Math.random() * 44;
+        }
+        fAttr.setXYZ(i, this.fireflyPos[i * 3], this.fireflyPos[i * 3 + 1], this.fireflyPos[i * 3 + 2]);
+      }
+      fAttr.needsUpdate = true;
+    }
+
+    // Swirling wake petals / autumn leaves triggered when leaning fast in petal/leaf biomes
+    const leafBiome = this.world.terrainId === 'cherry-blossom-valley' || this.world.terrainId === 'autumn-maple-woods' || this.world.terrainId === 'bamboo-grove';
+    const wakeTarget = leafBiome && this.screenState === 'playing' ? Math.min(0.85, Math.abs(this.playerState.leanAngle) * 1.8 + 0.12) : 0;
+    this.wakeMat.opacity = damp(this.wakeMat.opacity, wakeTarget, 2.5, dt);
+    this.wakeMat.color.setHex(
+      this.world.terrainId === 'cherry-blossom-valley' ? 0xf8b9ce : this.world.terrainId === 'autumn-maple-woods' ? 0xe87b3c : 0x89c472,
+    );
+    this.wakePoints.visible = this.wakeMat.opacity > 0.02;
+    if (this.wakePoints.visible) {
+      const wAttr = this.wakeGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < this.wakePos.length / 3; i++) {
+        this.wakePos[i * 3] += (this.wakeVel[i * 3] - this.playerState.leanAngle * 3.2) * dt;
+        this.wakePos[i * 3 + 1] += Math.sin(this.simTime * 4 + i) * 0.9 * dt;
+        this.wakePos[i * 3 + 2] += (this.wakeVel[i * 3 + 2] + this.playerState.speed * 0.45) * dt;
+        if (this.wakePos[i * 3 + 2] > -focusS + 4) {
+          this.wakePos[i * 3] = roadCenterX(focusS + 14, this.blendCurveScale) + (Math.random() - 0.5) * 10;
+          this.wakePos[i * 3 + 1] = roadElevationY(focusS + 14) + 0.4 + Math.random() * 2.2;
+          this.wakePos[i * 3 + 2] = -focusS - 6 - Math.random() * 18;
+        }
+        wAttr.setXYZ(i, this.wakePos[i * 3], this.wakePos[i * 3 + 1], this.wakePos[i * 3 + 2]);
+      }
+      wAttr.needsUpdate = true;
+    }
+
+    // Vaulted mountain tunnel arch recycling deterministically
+    const nearestTunnelIdx = Math.max(0, Math.round((focusS - 340) / 520));
+    const range = getTunnelRangeForIndex(nearestTunnelIdx);
+    const keepClear = this.targetDistanceMeters > 0 && range.end > this.targetDistanceMeters - 90;
+    const midS = (range.start + range.end) * 0.5;
+    if (!keepClear && midS - focusS > -TUNNEL_LENGTH && midS - focusS < 260) {
+      this.tunnelInstance.group.visible = true;
+      if (this.activeTunnelIdx !== nearestTunnelIdx) {
+        this.activeTunnelIdx = nearestTunnelIdx;
+      }
+      const cx = roadCenterX(midS, this.blendCurveScale);
+      const cy = roadElevationY(midS);
+      const tx = roadTangentX(midS, this.blendCurveScale);
+      this.tunnelInstance.group.position.set(cx, cy - 0.15, -midS);
+      this.tunnelInstance.group.rotation.y = -Math.atan2(tx, 1);
+      this.tunnelInstance.lightMats.forEach((mat, i) => {
+        const pulse = 0.85 + Math.sin(this.simTime * 4 + i * 0.8) * 0.15;
+        mat.color.setRGB(1.0 * pulse, 0.82 * pulse, 0.48 * pulse);
+      });
+    } else {
+      this.tunnelInstance.group.visible = false;
+    }
+
+    // Overhead scenic route sign gantry
+    const signSpacing = 440;
+    const signSlot = Math.max(0, Math.round((focusS + 140) / signSpacing));
+    const signS = signSlot * signSpacing + 180;
+    const showSign =
+      signS - focusS > -20 &&
+      signS - focusS < 240 &&
+      (this.targetDistanceMeters <= 0 || signS < this.targetDistanceMeters - 100);
+    this.overheadSign.group.visible = showSign;
+    if (showSign) {
+      if (this.lastSignTerrainId !== this.world.terrainId) {
+        this.lastSignTerrainId = this.world.terrainId;
+        this.overheadSign.updateLabel(terrain.name, this.mode === 'endless' ? 'SCENIC LOOP' : `SECTOR ${Math.min(3, Math.max(1, signSlot + 1))}`);
+      }
+      const cx = roadCenterX(signS, this.blendCurveScale);
+      const cy = roadElevationY(signS);
+      const tx = roadTangentX(signS, this.blendCurveScale);
+      this.overheadSign.group.position.set(cx, cy, -signS);
+      this.overheadSign.group.rotation.y = -Math.atan2(tx, 1);
+    }
+
+    // Gliding sky birds drifting softly across daylight/twilight horizons
+    const birdVis = this.currentNightFactor < 0.72 && this.world.weatherId !== 'rain';
+    this.birdMesh.visible = birdVis;
+    if (birdVis) {
+      const roadCx = roadCenterX(focusS + 75, this.blendCurveScale);
+      for (let i = 0; i < 14; i++) {
+        let bx = this.birdData[i * 4] + Math.sin(this.simTime * 0.4 + i) * 3.5 * dt;
+        let by = this.birdData[i * 4 + 1] + Math.sin(this.simTime * 1.1 + i * 1.7) * 0.8 * dt;
+        let bz = this.birdData[i * 4 + 2] + 6.5 * dt;
+        const flap = this.birdData[i * 4 + 3] + dt * 7.2;
+        this.birdData[i * 4 + 3] = flap;
+        if (bz > -focusS + 22) {
+          bz = -focusS - 95 - Math.random() * 80;
+          bx = roadCx + (Math.random() - 0.5) * 90;
+          by = 14 + Math.random() * 20;
+        }
+        this.birdData[i * 4] = bx;
+        this.birdData[i * 4 + 1] = by;
+        this.birdData[i * 4 + 2] = bz;
+        this._dummy.position.set(bx, by, bz);
+        this._dummy.rotation.set(0, 0.2, Math.sin(flap) * 0.26);
+        const sc = 0.75 + (i % 3) * 0.28;
+        this._dummy.scale.set(sc, sc * (0.65 + Math.abs(Math.sin(flap)) * 0.5), sc);
+        this._dummy.updateMatrix();
+        this.birdMesh.setMatrixAt(i, this._dummy.matrix);
+      }
+      this.birdMesh.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -2233,7 +2949,8 @@ export class HorizonDriftEngine {
     const road = getRoad(this.world.roadId);
     const rumble = road.rumbleAmp > 0 ? Math.sin(distance * 3.1) * road.rumbleAmp * Math.min(1, speed / 30) : 0;
 
-    rig.root.position.set(wx, cy + 0.03 + rumble, wz);
+    const pitchLift = Math.max(0, Math.sin(pitchAngle)) * 0.14;
+    rig.root.position.set(wx, cy + 0.045 + rumble + pitchLift, wz);
     rig.root.rotation.y = -Math.atan2(tx, 1);
     rig.root.rotation.x = Math.atan(sy);
 
@@ -2247,7 +2964,9 @@ export class HorizonDriftEngine {
       pitchAngle,
       speed,
       nitroActive,
-      lightsOn,
+      braking: rig === this.playerRig && this.input.brake,
+      rainIntensity: rig === this.playerRig && weather.id === 'rain' ? Math.max(0.2, this.blendRoadWetness) : 0,
+      lightsOn: lightsOn || this.inTunnelFactor > 0.2,
       time: this.simTime,
       dt,
     });
@@ -2279,18 +2998,23 @@ export class HorizonDriftEngine {
     let isNewBest = false;
 
     const diff = getDifficulty(this.difficultyId);
+    const cleanBonus = this.mode !== 'endless' && this.cleanRunFlag ? Math.round(90 * diff.rewardMult) : 0;
+    const totalComboBonus = this.comboCreditsEarned + cleanBonus;
     if (this.mode === 'competitive') {
       champPoints = CHAMPIONSHIP_POINTS[position - 1] ?? 1;
-      rewardCredits = Math.round(Math.max(80, 320 - (position - 1) * 45) * diff.rewardMult);
+      rewardCredits = Math.round(Math.max(80, 320 - (position - 1) * 45) * diff.rewardMult) + totalComboBonus;
     } else if (this.mode === 'timetrial') {
       targets = getTimeTrialTargets(this.targetDistanceMeters, road, weather, diff.timeLimitMult);
       medal = getTimeTrialMedal(this.elapsedSec, targets);
       const baseReward = medal === 'gold' ? 300 : medal === 'silver' ? 210 : medal === 'bronze' ? 140 : 75;
-      rewardCredits = Math.round(baseReward * diff.rewardMult);
+      rewardCredits = Math.round(baseReward * diff.rewardMult) + totalComboBonus;
       const prev = this.saveData.timeTrialRecords[this.world.terrainId];
       isNewBest = !prev || this.elapsedSec < prev.bestTimeSec;
     }
 
+    if (this.mode !== 'endless' && this.cleanRunFlag) {
+      this.checkRouteStamps(true);
+    }
     this.screenState = 'gameover';
     document.body.dataset.state = 'gameover';
     this.audio.update(0, 1, false, false);
@@ -2306,11 +3030,15 @@ export class HorizonDriftEngine {
       targetBronzeSec: targets?.bronze,
       medal,
       rewardCredits,
+      comboBonusCredits: totalComboBonus,
+      nearMissTotal: this.nearMissCount,
+      cleanRun: this.cleanRunFlag,
       championshipPointsEarned: champPoints,
       distanceMeters: Math.round(this.playerState.distance),
       topSpeedKmh: Math.round(this.playerState.topSpeedReached * 3.6),
       terrainsVisited: Math.max(1, this.terrainsVisitedSet.size),
       isNewBest,
+      ghostSaved: this.mode === 'timetrial' && isNewBest && this.ghostRecordSamples.length >= 4,
     };
 
     this.callbacks.onScreenStateChange('gameover');
@@ -2356,13 +3084,6 @@ export class HorizonDriftEngine {
       world: { ...this.world },
       worldShiftCountdown: 0,
       nightFactor: this.currentNightFactor,
-      dayPhaseLabel: this.currentDayPhaseLabel,
-      rpmRatio: this.currentRpmRatio,
-      gear: this.currentGear,
-      cockpitVibX: this.lastCockpitVibX,
-      cockpitVibY: this.lastCockpitVibY,
-      cockpitPitchDeg: (this.playerState.pitchAngle + this.fpvJoltPitch) * (180 / Math.PI),
-      cockpitRollDeg: -(this.playerState.leanAngle * 0.42 + this.fpvJoltRoll * 0.48) * (180 / Math.PI),
       terrainsVisited: Math.max(1, this.terrainsVisitedSet.size),
       stageName: stage.name,
       stageRound: this.stageRound,
@@ -2372,6 +3093,23 @@ export class HorizonDriftEngine {
       hazardHitKind: this.hazardHitTimer > 0 ? this.hazardHitKind : null,
       hazardHitIntensity: this.hazardHitTimer > 0 ? this.lastHazardIntensity : 0,
       difficulty: this.difficultyId,
+      inTunnel: this.inTunnelFactor > 0.35,
+      slipstreamActive: this.slipstreamFactor > 0.25,
+      slipstreamRatio: this.slipstreamFactor,
+      nearMissCount: this.nearMissCount,
+      comboCount: this.comboCount,
+      comboCreditsEarned: this.comboCreditsEarned,
+      lastCheckpoint: this.lastCheckpoint,
+      lastComboEvent: this.lastComboEvent,
+      ghostActive: Boolean(this.ghostRig),
+      ghostDeltaSec: this.ghostDeltaSec,
+      wheelieDeg: Math.round((this.wheeliePitch * 180) / Math.PI),
+      cruiseControlActive: this.cruiseControlActive,
+      cruiseSpeedKmh: Math.round(this.cruiseSpeedMs * 3.6),
+      tireCompound: this.tireCompound,
+      activeLandmarkName: this.activeLandmarkName,
+      journalEvent: this.journalEventTimer > 0 ? this.lastJournalEvent : null,
+      lightningFlash: this.lightningFlash,
       standings,
       credits: this.saveData.credits,
     };
@@ -2434,7 +3172,6 @@ export class HorizonDriftEngine {
       }
 
       this.skyMesh.position.copy(this.camPos);
-      this.mountainRingMesh.position.set(this.camPos.x, this.camPos.y - 8, this.camPos.z);
       this.updateParticles(dt, bikePos);
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
@@ -2445,11 +3182,39 @@ export class HorizonDriftEngine {
       return;
     }
 
-    // Active Playing Loop (1st-person cockpit POV + Day-Night cycle + Independent Hidden Shifts!)
+    // Active Playing Loop (1st-person cockpit POV + Day-Night cycle + Independent Hidden Shifts or Scenic Tour!)
     this.elapsedSec += dt;
-    this.dayTime = (this.dayTime + dt / DAY_CYCLE_SECONDS) % 1;
+    if (this.journalEventTimer > 0) {
+      this.journalEventTimer = Math.max(0, this.journalEventTimer - dt);
+    }
+    this.stampCheckAccum += dt;
+    if (this.stampCheckAccum >= 2.5) {
+      this.stampCheckAccum = 0;
+      this.checkRouteStamps(false);
+    }
 
-    if (this.mode === 'endless') {
+    if (this.scenicTourActive && this.mode === 'endless') {
+      const stop = SCENIC_TOUR_STOPS[this.scenicTourIdx];
+      this.scenicTourTimer += dt;
+      this.dayTime = damp(this.dayTime, stop.timePhase, 0.32, dt);
+      if (this.scenicTourTimer >= stop.durationSec) {
+        this.scenicTourTimer = 0;
+        this.scenicTourIdx = (this.scenicTourIdx + 1) % SCENIC_TOUR_STOPS.length;
+        const next = SCENIC_TOUR_STOPS[this.scenicTourIdx];
+        this.world = { ...next.world };
+        this.terrainsVisitedSet.add(this.world.terrainId);
+        this.propTargetKind = getTerrain(this.world.terrainId).propKind;
+        this.beginRoadTransition(this.world.roadId);
+        this.recordWorldDiscovery(this.world.terrainId, this.world.roadId);
+      }
+    } else if (this.mode === 'endless' && this.endlessTimePreset !== 'auto') {
+      const targetPhase = getTimePresetPhase(this.endlessTimePreset);
+      this.dayTime = damp(this.dayTime, targetPhase, 1.8, dt);
+    } else {
+      this.dayTime = (this.dayTime + dt / DAY_CYCLE_SECONDS) % 1;
+    }
+
+    if (this.mode === 'endless' && !this.scenicTourActive) {
       const shifted = stepIndependentWorldTimers(
         this.worldTimers,
         this.world,
@@ -2461,20 +3226,29 @@ export class HorizonDriftEngine {
         this.world.terrainId = shifted.world.terrainId;
         this.terrainsVisitedSet.add(this.world.terrainId);
         this.propTargetKind = getTerrain(this.world.terrainId).propKind;
+        this.recordWorldDiscovery(this.world.terrainId, undefined);
       }
       if (shifted.changed.road) {
         this.world.roadId = shifted.world.roadId;
         this.beginRoadTransition(this.world.roadId);
+        this.recordWorldDiscovery(undefined, this.world.roadId);
       }
       if (shifted.changed.season) {
         this.world.seasonId = shifted.world.seasonId;
       }
-      if (shifted.changed.weather) {
+      if (shifted.changed.weather && this.endlessWeatherPreset === 'auto') {
         this.world.weatherId = shifted.world.weatherId;
       }
     }
 
-    stepPlayerPhysics({
+    // Brake cancels Cruise Control cleanly in Endless
+    if (this.cruiseControlActive && this.input.brake) {
+      this.cruiseControlActive = false;
+    }
+
+    const prevDist = this.playerState.distance;
+    const laneLimit = this.mode === 'endless' ? ROAD_HALF_WIDTH + 0.55 : ROAD_HALF_WIDTH - 0.58;
+    const physRes = stepPlayerPhysics({
       state: this.playerState,
       input: this.input,
       stats,
@@ -2482,41 +3256,74 @@ export class HorizonDriftEngine {
       weather,
       curveScale: this.blendCurveScale,
       unlimitedNitro: this.mode === 'endless',
-      strictLaneBounds: this.mode !== 'endless',
       dt,
+      maxLateralOffset: laneLimit,
     });
-
-    // Realistic 6-speed motorcycle transmission & RPM modeling with shift thump
-    const speedRatioTop = Math.max(0, Math.min(1.42, this.playerState.speed / Math.max(1, stats.topSpeed)));
-    const accelG = (this.playerState.speed - this.lastSpeedForAccel) / Math.max(0.004, dt);
-    this.lastSpeedForAccel = this.playerState.speed;
-    const gearBands = [0, 0.22, 0.40, 0.58, 0.74, 0.90, 1.55];
-    let computedGear = 1;
-    for (let g = 1; g <= 6; g++) {
-      if (speedRatioTop >= gearBands[g - 1]) computedGear = g;
+    if (this.cruiseControlActive && this.mode === 'endless' && !this.input.nitro) {
+      this.playerState.speed = damp(this.playerState.speed, this.cruiseSpeedMs, 3.2, dt);
     }
-    if (computedGear > this.currentGear && this.playerState.speed > 14) {
-      // Brief clutch-kick suspension pitch dip on upshift (audio shift thump fires inside EngineAudio.update)
-      this.fpvJoltPitchVel += 0.24;
-    }
-    this.currentGear = computedGear;
-    const gMin = gearBands[computedGear - 1];
-    const gMax = gearBands[computedGear];
-    const localRpm = Math.max(0.18, Math.min(1.0, (speedRatioTop - gMin) / Math.max(0.08, gMax - gMin) * 0.68 + 0.30));
-    this.currentRpmRatio = damp(this.currentRpmRatio, this.playerState.nitroActive ? Math.min(1, localRpm + 0.14) : localRpm, 12, dt);
 
-    // 2nd-order damped suspension springs driven by acceleration squat, braking dive & hazard impacts
-    const squatTarget = Math.max(-0.04, Math.min(0.04, accelG * 0.0014));
-    this.fpvJoltPitchVel += (-this.fpvJoltPitch * 54 - this.fpvJoltPitchVel * 8.2 + squatTarget * 32) * dt;
-    this.fpvJoltPitch += this.fpvJoltPitchVel * dt;
-    this.fpvJoltRollVel += (-this.fpvJoltRoll * 44 - this.fpvJoltRollVel * 7.6) * dt;
-    this.fpvJoltRoll += this.fpvJoltRollVel * dt;
-    this.fpvShake = Math.max(0, this.fpvShake - dt * 2.1);
+    // Slipstream drafting speed boost behind AI rivals in Championship mode
+    if (this.mode === 'competitive' && this.rivalRigs.length > 0) {
+      const targetSlip = computeSlipstreamFactor(
+        this.playerState.distance,
+        this.playerState.laneOffset,
+        this.rivalRigs.map((r) => r.state),
+      );
+      this.slipstreamFactor = damp(this.slipstreamFactor, targetSlip, 6, dt);
+      if (this.slipstreamFactor > 0.25) {
+        const draftBonus = this.slipstreamFactor * 11.5 * dt;
+        this.playerState.speed = Math.min(stats.topSpeed * stats.nitroPower * 1.12, this.playerState.speed + draftBonus);
+        if (!this.slipstreamWasActive) {
+          this.slipstreamWasActive = true;
+          this.audio.playComboCue('slipstream');
+        }
+      } else {
+        this.slipstreamWasActive = false;
+      }
+    } else {
+      this.slipstreamFactor = 0;
+      this.slipstreamWasActive = false;
+    }
+
+    // Tunnel echo & lighting contrast blend
+    const targetTunnel = computeTunnelFactor(this.playerState.distance, this.targetDistanceMeters);
+    this.inTunnelFactor = damp(this.inTunnelFactor, targetTunnel, 5, dt);
+
+    // Wheelie / Stoppie pitch physics driven by road crest curvature, acceleration, nitro & braking
+    const accelRate = (this.playerState.speed - this.prevSpeed) / Math.max(0.008, dt);
+    this.prevSpeed = this.playerState.speed;
+    const slopeAhead = roadSlopeY(this.playerState.distance + 4);
+    const slopeHere = roadSlopeY(this.playerState.distance);
+    const crestCurvature = Math.max(0, (slopeHere - slopeAhead) / 4);
+    const targetWheelie = computeWheeliePitch({
+      accelRate,
+      nitroActive: this.playerState.nitroActive,
+      braking: this.input.brake,
+      speed: this.playerState.speed,
+      crestCurvature,
+    });
+    this.wheeliePitch = damp(this.wheeliePitch, targetWheelie, 7.5, dt);
+
+    this.boundaryAudioCooldown = Math.max(0, this.boundaryAudioCooldown - dt);
+    this.curbRumble = damp(this.curbRumble, physRes.onCurb ? 1 : 0, 12, dt);
+    if (physRes.hitBoundary) {
+      this.fpvJoltRoll += -physRes.boundaryDir * 0.12;
+      this.fpvShake = Math.min(1, this.fpvShake + 0.42);
+      if (this.boundaryAudioCooldown <= 0) {
+        this.audio.playUi('wallBump');
+        this.boundaryAudioCooldown = 0.24;
+      }
+    }
+
+    this.fpvJoltPitch = damp(this.fpvJoltPitch, 0, 8.5, dt);
+    this.fpvJoltRoll = damp(this.fpvJoltRoll, 0, 7.5, dt);
+    this.fpvShake = Math.max(0, this.fpvShake - dt * 2.4);
     if (this.hazardHitTimer > 0) {
       this.hazardHitTimer = Math.max(0, this.hazardHitTimer - dt);
     }
 
-    // Road Hazard Collision (Competitive & Time Trial ONLY — slashes speed sharply + jolt + audio!)
+    // Road Hazard Collision (Competitive & Time Trial ONLY)
     if (this.mode !== 'endless' && this.hazards.length > 0) {
       const diff = getDifficulty(this.difficultyId);
       const impact = checkHazardCollision(
@@ -2526,22 +3333,18 @@ export class HorizonDriftEngine {
         diff,
       );
       if (impact) {
+        this.cleanRunFlag = false;
+        this.comboCount = 0;
         this.playerState.speed = Math.max(7.5, this.playerState.speed * impact.speedMultiplier);
         this.playerState.lateralVel += impact.lateralImpulse;
-        this.playerState.leanAngle = Math.max(
-          -0.68,
-          Math.min(0.68, this.playerState.leanAngle + impact.joltRoll),
-        );
+        this.playerState.leanAngle = Math.max(-0.68, Math.min(0.68, this.playerState.leanAngle + impact.joltRoll));
         this.fpvJoltPitch += impact.joltPitch;
-        this.fpvJoltPitchVel += impact.joltPitch * 8.5;
         this.fpvJoltRoll += impact.joltRoll;
-        this.fpvJoltRollVel += impact.joltRoll * 7.2;
         this.fpvShake = Math.min(1, this.fpvShake + impact.shakeAmount);
         this.hazardHitKind = impact.kind;
         this.hazardHitTimer = 0.62;
         this.lastHazardIntensity = impact.shakeAmount;
         this.audio.playHazardHit(impact.kind);
-        // Burst splash/gravel spray particles behind bike
         const sprayOrigin = this._vec3A.set(
           roadCenterX(this.playerState.distance, this.blendCurveScale) + this.playerState.laneOffset,
           roadElevationY(this.playerState.distance),
@@ -2550,6 +3353,24 @@ export class HorizonDriftEngine {
         for (let k = 0; k < 8; k++) {
           this.spawnDustParticle(sprayOrigin, this.playerState.speed * 1.4, true);
         }
+        this.emitHud();
+      }
+
+      // Near-miss combo detection for close clean passes past hazards
+      const nearHazards = detectHazardNearMisses(prevDist, this.playerState.distance, this.playerState.laneOffset, this.hazards, this.passedHazardIds);
+      if (nearHazards.length > 0) {
+        this.nearMissCount += nearHazards.length;
+        this.comboCount += nearHazards.length;
+        const bonus = Math.min(45, 10 + this.comboCount * 5);
+        this.comboCreditsEarned += bonus;
+        this.lastComboEvent = {
+          kind: 'near-miss',
+          label: this.comboCount > 1 ? `NEAR MISS ×${this.comboCount}` : 'NEAR MISS',
+          count: this.comboCount,
+          bonusCredits: bonus,
+          seq: ++this.comboSeq,
+        };
+        this.audio.playComboCue('nearMiss');
         this.emitHud();
       }
     }
@@ -2565,6 +3386,18 @@ export class HorizonDriftEngine {
         dt,
       );
       for (const r of this.rivalRigs) {
+        if (r.state.personality) {
+          r.state.targetLane = pickRandomRivalOffset(
+            r.state.targetLane,
+            this.playerState.laneOffset,
+            r.state.personality,
+            r.state.distance - this.playerState.distance,
+            ROAD_HALF_WIDTH * 0.72,
+          );
+        }
+        if (!r.state.saluted && prevDist < r.state.distance && this.playerState.distance >= r.state.distance && Math.abs(this.playerState.laneOffset - r.state.laneOffset) > 1.35) {
+          r.state.saluted = true;
+        }
         if (this.rivalFinishTimes[r.state.id] === null && r.state.distance >= this.targetDistanceMeters) {
           this.rivalFinishTimes[r.state.id] = this.elapsedSec;
         }
@@ -2580,6 +3413,86 @@ export class HorizonDriftEngine {
           dt,
         );
       }
+
+      // Near-miss passes past AI rivals
+      const rivalMisses = detectRivalNearMisses(
+        prevDist,
+        this.playerState.distance,
+        this.playerState.laneOffset,
+        this.rivalRigs.map((r) => r.state),
+        this.rivalMissCooldown,
+        this.elapsedSec,
+      );
+      if (rivalMisses.length > 0) {
+        this.nearMissCount += rivalMisses.length;
+        this.comboCount += rivalMisses.length;
+        const bonus = Math.min(55, 15 + this.comboCount * 5);
+        this.comboCreditsEarned += bonus;
+        this.lastComboEvent = {
+          kind: 'near-miss',
+          label: `CLOSE PASS ×${this.comboCount}`,
+          count: this.comboCount,
+          bonusCredits: bonus,
+          seq: ++this.comboSeq,
+        };
+        this.audio.playComboCue('nearMiss');
+        this.emitHud();
+      }
+    }
+
+    // Optional Checkpoint Splits (25%, 50%, 75%)
+    if (this.mode !== 'endless' && this.saveData.checkpointsEnabled && this.targetDistanceMeters > 0) {
+      const reached = getCheckpointSectorReached(this.playerState.distance, this.targetDistanceMeters, this.checkpointCount);
+      if (reached !== null) {
+        this.checkpointCount = reached;
+        const diff = getDifficulty(this.difficultyId);
+        const targetPace =
+          this.mode === 'timetrial'
+            ? getTimeTrialTargets(this.targetDistanceMeters, road, weather, diff.timeLimitMult).gold
+            : this.targetDistanceMeters / 56;
+        const expectedTime = targetPace * CHECKPOINT_FRACTIONS[reached - 1];
+        const deltaSec = this.elapsedSec - expectedTime;
+        this.lastCheckpoint = {
+          sector: reached,
+          totalSectors: CHECKPOINT_FRACTIONS.length,
+          timeSec: this.elapsedSec,
+          deltaSec,
+          timestamp: this.elapsedSec,
+        };
+        this.lastComboEvent = {
+          kind: 'checkpoint',
+          label: `SECTOR ${reached}`,
+          count: reached,
+          bonusCredits: deltaSec <= 0 ? 15 : 0,
+          deltaSec,
+          seq: ++this.comboSeq,
+        };
+        if (deltaSec <= 0) this.comboCreditsEarned += 15;
+        this.audio.playComboCue('checkpoint');
+        this.emitHud();
+      }
+    }
+
+    // Ghost Bike Recording & Replay in Time Trial
+    if (this.mode === 'timetrial') {
+      this.ghostRecordAccum += dt;
+      if (this.ghostRecordAccum >= 0.2) {
+        this.ghostRecordAccum = 0;
+        this.ghostRecordSamples.push({
+          t: this.elapsedSec,
+          d: this.playerState.distance,
+          x: this.playerState.laneOffset,
+          l: this.playerState.leanAngle,
+        });
+      }
+      if (this.ghostRig && this.ghostPlaybackSamples.length >= 2) {
+        const gs = sampleGhostAtTime(this.ghostPlaybackSamples, this.elapsedSec);
+        if (gs) {
+          this.ghostDeltaSec = computeGhostDeltaSec(this.playerState.distance, gs.d, this.playerState.speed);
+          this.placeBikeOnRoad(this.ghostRig, gs.d, gs.x, gs.l, -gs.l * 0.25, 0, this.playerState.speed, false, dt);
+          this.ghostRig.root.visible = Math.abs(gs.d - this.playerState.distance) < 160;
+        }
+      }
     }
 
     const bikePos = this.placeBikeOnRoad(
@@ -2588,14 +3501,14 @@ export class HorizonDriftEngine {
       this.playerState.laneOffset,
       this.playerState.leanAngle,
       this.playerState.steerAngle,
-      this.playerState.pitchAngle + this.fpvJoltPitch,
+      this.playerState.pitchAngle + this.fpvJoltPitch + this.wheeliePitch,
       this.playerState.speed,
       this.playerState.nitroActive,
       dt,
     );
 
     if (this.playerState.nitroActive || this.playerState.offRoad || weather.id === 'rain') {
-      if (Math.random() < (this.playerState.nitroActive ? 0.9 : 0.4)) {
+      if (Math.random() < (this.playerState.nitroActive ? 0.92 : 0.4)) {
         this.spawnDustParticle(bikePos, this.playerState.speed, this.playerState.nitroActive);
       }
     }
@@ -2603,49 +3516,96 @@ export class HorizonDriftEngine {
     this.updateSmoothAtmosphere(dt, bikePos);
     this.updateRoadAndTerrain(this.playerState.distance);
     this.updatePropsAndPosts(this.playerState.distance, true);
+    this.updateWorldLandmarksAndTunnels(this.playerState.distance, dt);
     this.updateHazardMeshes(this.playerState.distance);
 
-    // True 1st-Person Cockpit POV Camera attached to leaning motorcycle frame with micro vibration & suspension jolt!
+    // Stronger headlamp contrast inside tunnels
+    if (this.inTunnelFactor > 0.05) {
+      this.headlampSpot.intensity = Math.max(this.headlampSpot.intensity, 68 * this.inTunnelFactor);
+    }
+
+    // True 1st-Person Cockpit POV Camera attached to leaning motorcycle frame with multi-frequency jitters
     this.playerRig.tiltPivot.updateWorldMatrix(true, false);
     this.playerRig.getCockpitEyeLocal(this._vec3B);
     this._vec3B.applyMatrix4(this.playerRig.tiltPivot.matrixWorld);
 
-    const speedRatio = Math.min(1.45, this.playerState.speed / 58);
-    const engineBuzz = 0.0016 + this.currentRpmRatio * 0.0032 + (this.playerState.nitroActive ? 0.0024 : 0);
-    const roadVib = (road.rumbleAmp * 0.72 + 0.0022) * speedRatio + (this.playerState.offRoad ? 0.011 : 0);
-    const aeroBuffet = Math.max(0, (speedRatio - 0.65) * 0.0065);
+    const speedRatio = Math.min(1.45, this.playerState.speed / 60);
+    const engineBuzz = Math.sin(this.simTime * (92 + speedRatio * 52)) * (0.0014 + speedRatio * 0.0018 + (this.playerState.nitroActive ? 0.0022 : 0));
+    const roadGrain = (road.rumbleAmp * 0.62 + 0.0022) * speedRatio;
+    const cornerTremble = Math.abs(this.playerState.leanAngle) * 0.004 * speedRatio;
+    const curbShake = this.curbRumble * 0.009 * speedRatio;
     const vibX =
-      Math.sin(this.simTime * (46 + this.currentRpmRatio * 48)) * engineBuzz +
-      Math.sin(this.simTime * 29.4) * (roadVib + aeroBuffet) +
-      (Math.random() - 0.5) * this.fpvShake * 0.095;
+      Math.sin(this.simTime * 54) * (roadGrain + cornerTremble) +
+      Math.sin(this.simTime * 118) * engineBuzz * 0.7 +
+      (Math.random() - 0.5) * (this.fpvShake * 0.08 + curbShake);
     const vibY =
-      Math.cos(this.simTime * (62 + this.currentRpmRatio * 56)) * engineBuzz * 1.1 +
-      Math.sin(this.simTime * 37.8 + 0.8) * (roadVib * 1.35 + aeroBuffet) +
-      (Math.random() - 0.5) * this.fpvShake * 0.125;
-    this.lastCockpitVibX = vibX * 145;
-    this.lastCockpitVibY = vibY * 145;
+      Math.cos(this.simTime * 68) * (roadGrain * 1.15 + cornerTremble) +
+      engineBuzz +
+      Math.sin(this.simTime * 31) * 0.0025 * speedRatio +
+      (Math.random() - 0.5) * (this.fpvShake * 0.1 + curbShake * 1.2);
     this.camera.position.set(this._vec3B.x + vibX, this._vec3B.y + vibY, this._vec3B.z);
 
-    // Forward look point aligned with rider tilt, gentle steering anticipation & damped impact pitch
-    this._vec3C.set(this.playerState.leanAngle * 3.8 + this.fpvJoltRoll * 2.4, 1.24 + this.fpvJoltPitch * 5.6, -36);
+    this._vec3C.set(this.playerState.leanAngle * 3.8 + this.fpvJoltRoll * 2.2, 1.22 + (this.fpvJoltPitch + this.wheeliePitch * 0.6) * 5.2, -36);
     this._vec3C.applyMatrix4(this.playerRig.root.matrixWorld);
     this.camera.lookAt(this._vec3C);
-
-    // Natural rider lean horizon roll matching the tilting handlebars + impact wobble
-    this.camera.rotation.z += -this.playerState.leanAngle * 0.44 - this.fpvJoltRoll * 0.38;
+    this.camera.rotation.z += -this.playerState.leanAngle * 0.44 - this.fpvJoltRoll * 0.35;
     this.playerRig.root.getWorldQuaternion(this._quatA);
 
-    const targetFov = this.playerState.nitroActive ? 76 : 64 + Math.min(8, (this.playerState.speed / 70) * 8);
+    // Update live embedded 3D TFT instrument display
+    this.tftUpdateAccum += dt;
+    const tftInterval = this.isSoftwareGl ? 0.08 : 0.032;
+    if (this.tftUpdateAccum >= tftInterval) {
+      this.tftUpdateAccum = 0;
+      const nitroRatio =
+        this.mode === 'endless'
+          ? 1
+          : this.playerState.nitroEnergy / Math.max(0.1, stats.nitroCapacity);
+      const posStandings =
+        this.mode === 'competitive'
+          ? computeStandings(
+              this.saveData.riderName,
+              this.getActiveColors(this.saveData.selectedBikeId).primary,
+              this.playerState.distance,
+              this.playerFinishTime,
+              this.rivalRigs.map((r) => r.state),
+              this.rivalFinishTimes,
+              CHAMPIONSHIP_POINTS,
+            )
+          : [];
+      const playerStanding = posStandings.find((s) => s.isPlayer);
+      this.playerRig.updateCockpitDisplay({
+        speedKmh: this.playerState.speed * 3.6,
+        maxSpeedKmh: stats.topSpeed * stats.nitroPower * 3.6,
+        leanDeg: (this.playerState.leanAngle * 180) / Math.PI,
+        nitroRatio,
+        nitroActive: this.playerState.nitroActive,
+        unlimitedNitro: this.mode === 'endless',
+        distanceMeters: this.playerState.distance,
+        nightFactor: this.currentNightFactor,
+        mode: this.mode,
+        position: playerStanding?.position,
+        totalRacers: posStandings.length || undefined,
+        clockText: this.mode === 'timetrial' ? formatTimeClock(this.elapsedSec) : undefined,
+        hazardFlash: this.hazardHitTimer > 0 ? Math.min(1, this.hazardHitTimer / 0.5) : 0,
+        inTunnel: this.inTunnelFactor > 0.35,
+        slipstreamActive: this.slipstreamFactor > 0.25,
+        time: this.simTime,
+      });
+    }
+
+    const breathSway = Math.sin(this.simTime * 1.15) * 0.008;
+    const targetFov = (this.playerState.nitroActive ? 76.5 : 64 + Math.min(8.5, (this.playerState.speed / 68) * 8.5) + this.slipstreamFactor * 3.5) + breathSway * 16;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
     }
 
-    // Subtle peripheral high-speed wind streak lines (>155 km/h or nitro)
     const kmh = this.playerState.speed * 3.6;
     const streakIntensity = this.playerState.nitroActive
       ? 0.42
-      : Math.max(0, Math.min(0.28, (kmh - 155) / 210));
+      : this.slipstreamFactor > 0.25
+        ? 0.32
+        : Math.max(0, Math.min(0.28, (kmh - 155) / 210));
     this.windStreakLines.visible = streakIntensity > 0.015;
     if (this.windStreakLines.visible) {
       this.windStreakMat.opacity = streakIntensity;
@@ -2667,7 +3627,6 @@ export class HorizonDriftEngine {
     }
 
     this.skyMesh.position.copy(this.camera.position);
-    this.mountainRingMesh.position.set(this.camera.position.x, this.camera.position.y - 8, this.camera.position.z);
     this.updateParticles(dt, bikePos);
 
     this.audio.update(
@@ -2675,9 +3634,13 @@ export class HorizonDriftEngine {
       stats.topSpeed,
       this.playerState.nitroActive,
       this.screenState === 'playing',
-      weather.id,
-      this.currentGear,
-      this.currentRpmRatio,
+      {
+        tunnelFactor: this.inTunnelFactor,
+        wetness: this.blendRoadWetness,
+        rainFactor: weather.id === 'rain' ? Math.max(0.4, this.blendRoadWetness) : 0,
+        nightFactor: this.currentNightFactor,
+        leanAngle: this.playerState.leanAngle,
+      },
     );
 
     if (this.mode !== 'endless' && this.targetDistanceMeters > 0 && this.playerState.distance >= this.targetDistanceMeters) {
@@ -2779,6 +3742,37 @@ export class HorizonDriftEngine {
     this.playerRig.root.visible = prevPlayerVis;
   }
 
+  private renderMirrorPass(): void {
+    if (this.screenState !== 'playing' || this.photoMode.active) return;
+    if (this.getActiveCustom(this.saveData.selectedBikeId).mirrorStyle === 'none') return;
+    this.mirrorFrameCounter++;
+    if (this.isSoftwareGl && this.mirrorFrameCounter % 2 !== 0) return;
+
+    const rootPos = this.playerRig.root.position;
+    const tx = roadTangentX(this.playerState.distance, this.blendCurveScale);
+    this.mirrorCamera.position.set(rootPos.x, rootPos.y + 1.56, rootPos.z - 0.15);
+    this.mirrorCamera.lookAt(
+      rootPos.x - tx * 36 + this.playerState.leanAngle * 1.8,
+      rootPos.y + 1.32,
+      rootPos.z + 40,
+    );
+    this.mirrorCamera.updateMatrixWorld();
+
+    const prevPlayerVis = this.playerRig.root.visible;
+    const prevSkyX = this.skyMesh.position.x;
+    const prevSkyY = this.skyMesh.position.y;
+    const prevSkyZ = this.skyMesh.position.z;
+    this.playerRig.root.visible = false;
+    this.skyMesh.position.copy(this.mirrorCamera.position);
+    const prevTarget = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.mirrorRT);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.mirrorCamera);
+    this.renderer.setRenderTarget(prevTarget);
+    this.playerRig.root.visible = prevPlayerVis;
+    this.skyMesh.position.set(prevSkyX, prevSkyY, prevSkyZ);
+  }
+
   private tick(): void {
     if (this.disposed) return;
     const now = performance.now();
@@ -2788,6 +3782,7 @@ export class HorizonDriftEngine {
 
     this.stepSimulation(dt);
     this.renderPlanarReflectionPass();
+    this.renderMirrorPass();
     this.renderer.render(this.scene, this.camera);
 
     if (this.isSoftwareGl) {
@@ -2822,6 +3817,9 @@ export class HorizonDriftEngine {
     if (code === 'ArrowRight' || code === 'KeyD') this.input.right = true;
     if (code === 'Space') this.input.nitro = true;
     if (code === 'ArrowDown' || code === 'KeyS') this.input.brake = true;
+    if (code === 'KeyC' && !e.repeat && this.mode === 'endless' && this.screenState === 'playing') {
+      this.toggleCruiseControl();
+    }
 
     if (code === 'KeyP' || code === 'Escape') {
       if (this.screenState === 'playing') this.pause();

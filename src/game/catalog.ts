@@ -1,5 +1,6 @@
 import {
   BikeColors,
+  BikeCustomization,
   BikeDef,
   BikeStats,
   BikeUpgrades,
@@ -7,11 +8,23 @@ import {
   DifficultyDef,
   DifficultyId,
   EndlessCustomPool,
+  EndlessTimePreset,
+  EndlessWeatherPreset,
+  ExhaustStyle,
+  GripStyle,
+  LiveryStyle,
+  MirrorStyle,
+  PhotoLightingPreset,
+  RadioStationId,
+  RivalPersonality,
   RoadDef,
   SeasonDef,
   TerrainDef,
+  TireCompoundId,
   UpgradeKey,
+  VisorTintId,
   WeatherDef,
+  WindscreenTint,
   WorldSelection,
 } from './types';
 
@@ -827,12 +840,22 @@ export const CHAMPIONSHIP_STAGES: ChampionshipStage[] = [
   },
 ];
 
-export const RIVAL_ROSTER = [
-  { id: 'rival-1', name: 'Mina Park', bikeId: 'velvet-750', primaryColor: '#3c5b78', accentColor: '#f5f0e6', helmetColor: '#ebe3d3', scarfColor: '#e07a3f', paceOffset: 0.04 },
-  { id: 'rival-2', name: 'Tomas Lind', bikeId: 'meadow-500', primaryColor: '#4e8a72', accentColor: '#e8b95a', helmetColor: '#2e3834', scarfColor: '#f2e8cf', paceOffset: -0.02 },
-  { id: 'rival-3', name: 'Elena Novak', bikeId: 'solstice-1000', primaryColor: '#b83d3d', accentColor: '#ebe3d3', helmetColor: '#24292e', scarfColor: '#e8b95a', paceOffset: 0.08 },
-  { id: 'rival-4', name: 'Kenji Sato', bikeId: 'horizon-650', primaryColor: '#d99e3e', accentColor: '#34383b', helmetColor: '#f2ede2', scarfColor: '#4e8a72', paceOffset: -0.05 },
-  { id: 'rival-5', name: 'Claire Moreau', bikeId: 'velvet-750', primaryColor: '#cf7d8a', accentColor: '#f5f0e6', helmetColor: '#3d3436', scarfColor: '#e6d5b8', paceOffset: 0.01 },
+export const RIVAL_ROSTER: Array<{
+  id: string;
+  name: string;
+  bikeId: string;
+  primaryColor: string;
+  accentColor: string;
+  helmetColor: string;
+  scarfColor: string;
+  paceOffset: number;
+  personality: RivalPersonality;
+}> = [
+  { id: 'rival-1', name: 'Mina Park', bikeId: 'velvet-750', primaryColor: '#3c5b78', accentColor: '#f5f0e6', helmetColor: '#ebe3d3', scarfColor: '#e07a3f', paceOffset: 0.04, personality: 'slipstreamer' },
+  { id: 'rival-2', name: 'Tomas Lind', bikeId: 'meadow-500', primaryColor: '#4e8a72', accentColor: '#e8b95a', helmetColor: '#2e3834', scarfColor: '#f2e8cf', paceOffset: -0.02, personality: 'blocker' },
+  { id: 'rival-3', name: 'Elena Novak', bikeId: 'solstice-1000', primaryColor: '#b83d3d', accentColor: '#ebe3d3', helmetColor: '#24292e', scarfColor: '#e8b95a', paceOffset: 0.08, personality: 'charger' },
+  { id: 'rival-4', name: 'Kenji Sato', bikeId: 'horizon-650', primaryColor: '#d99e3e', accentColor: '#34383b', helmetColor: '#f2ede2', scarfColor: '#4e8a72', paceOffset: -0.05, personality: 'balanced' },
+  { id: 'rival-5', name: 'Claire Moreau', bikeId: 'velvet-750', primaryColor: '#cf7d8a', accentColor: '#f5f0e6', helmetColor: '#3d3436', scarfColor: '#e6d5b8', paceOffset: 0.01, personality: 'slipstreamer' },
 ];
 
 export const TIME_TRIAL_DISTANCE = 2400; // meters
@@ -895,7 +918,7 @@ export const DIFFICULTIES: DifficultyDef[] = [
     description: 'Relaxed pace, generous clock, sparse road hazards.',
     aiPaceMult: 0.84,
     timeLimitMult: 1.24,
-    hazardDensityMult: 0.5,
+    hazardDensityMult: 0.48,
     hazardPenaltyMult: 0.65,
     rewardMult: 0.8,
     accentColor: '#4ea892',
@@ -907,7 +930,7 @@ export const DIFFICULTIES: DifficultyDef[] = [
     description: 'Balanced pack racing and fair pothole/oil spacing.',
     aiPaceMult: 1.0,
     timeLimitMult: 1.0,
-    hazardDensityMult: 0.85,
+    hazardDensityMult: 0.88,
     hazardPenaltyMult: 1.0,
     rewardMult: 1.0,
     accentColor: '#f4d35e',
@@ -919,7 +942,7 @@ export const DIFFICULTIES: DifficultyDef[] = [
     description: 'Faster rivals, tighter splits, frequent oil & puddles.',
     aiPaceMult: 1.1,
     timeLimitMult: 0.9,
-    hazardDensityMult: 1.08,
+    hazardDensityMult: 1.05,
     hazardPenaltyMult: 1.2,
     rewardMult: 1.35,
     accentColor: '#e07a3f',
@@ -928,10 +951,10 @@ export const DIFFICULTIES: DifficultyDef[] = [
     id: 'extra-hard',
     name: 'Extra Hard',
     shortLabel: 'Extra',
-    description: 'Aggressive AI pace and demanding hazard lines.',
+    description: 'Aggressive AI pace and demanding hazard patterns.',
     aiPaceMult: 1.18,
     timeLimitMult: 0.82,
-    hazardDensityMult: 1.25,
+    hazardDensityMult: 1.22,
     hazardPenaltyMult: 1.38,
     rewardMult: 1.75,
     accentColor: '#d9534f',
@@ -940,7 +963,7 @@ export const DIFFICULTIES: DifficultyDef[] = [
     id: 'unfair',
     name: 'Unfair',
     shortLabel: 'Unfair',
-    description: 'Relentless rivals, razor clock, tough hazard gauntlet.',
+    description: 'Relentless rivals, razor clock, unforgiving lane hazards.',
     aiPaceMult: 1.26,
     timeLimitMult: 0.75,
     hazardDensityMult: 1.42,
@@ -987,3 +1010,162 @@ export function getTimeTrialMedal(
 }
 
 export const CHAMPIONSHIP_POINTS = [15, 11, 8, 5, 3, 1];
+
+export const LIVERY_STYLES: Array<{ id: LiveryStyle; label: string; detail: string }> = [
+  { id: 'classic-stripe', label: 'Classic Stripe', detail: 'Center heritage pin stripe' },
+  { id: 'twin-racing', label: 'Twin Racing', detail: 'Dual motorsport fairing lines' },
+  { id: 'checker', label: 'Checker Band', detail: 'Clubman rally checkered wrap' },
+  { id: 'apex-wing', label: 'Apex Wing', detail: 'Swept chevron speed graphic' },
+  { id: 'solid', label: 'Clean Satin', detail: 'Pure uninterrupted paintwork' },
+];
+
+export const EXHAUST_STYLES: Array<{ id: ExhaustStyle; label: string; detail: string }> = [
+  { id: 'twin-chrome', label: 'Twin Chrome', detail: 'Polished touring dual cans' },
+  { id: 'dual-carbon', label: 'Dual Carbon', detail: 'Lightweight angled weave pipes' },
+  { id: 'underseat', label: 'Underseat', detail: 'High tucked twin tail vents' },
+  { id: 'high-scrambler', label: 'High Scrambler', detail: 'Brushed swept side pipe' },
+];
+
+export const WINDSCREEN_TINTS: Array<{
+  id: WindscreenTint;
+  label: string;
+  color: string;
+  opacity: number;
+  emissive?: string;
+}> = [
+  { id: 'clear', label: 'Clear', color: '#dceef5', opacity: 0.2 },
+  { id: 'smoke', label: 'Smoke', color: '#262d35', opacity: 0.42 },
+  { id: 'amber', label: 'Amber', color: '#d89b42', opacity: 0.36, emissive: '#6e4511' },
+  { id: 'iridium', label: 'Iridium', color: '#3f76a8', opacity: 0.44, emissive: '#1d4a6e' },
+];
+
+export const GRIP_STYLES: Array<{ id: GripStyle; label: string; color: string }> = [
+  { id: 'classic-black', label: 'Classic Black', color: '#222426' },
+  { id: 'tan-leather', label: 'Tan Leather', color: '#8f5e38' },
+  { id: 'racing-red', label: 'Racing Red', color: '#b53939' },
+  { id: 'teal-gel', label: 'Teal Gel', color: '#2e8a7d' },
+];
+
+export const MIRROR_STYLES: Array<{ id: MirrorStyle; label: string; detail: string }> = [
+  { id: 'oval-chrome', label: 'Oval Chrome', detail: 'Wide classic stalks' },
+  { id: 'bar-end', label: 'Bar-End', detail: 'Low café round pods' },
+  { id: 'aero-blade', label: 'Aero Blade', detail: 'Sculpted angular wings' },
+  { id: 'none', label: 'Track Delete', detail: 'Clean mirror-free cockpit' },
+];
+
+export function getDefaultCustomization(bike?: BikeDef): BikeCustomization {
+  if (bike?.archetype === 'scrambler') {
+    return {
+      livery: 'checker',
+      exhaustStyle: 'high-scrambler',
+      windscreenTint: 'amber',
+      gripStyle: 'tan-leather',
+      mirrorStyle: 'oval-chrome',
+    };
+  }
+  if (bike?.archetype === 'caferacer') {
+    return {
+      livery: 'classic-stripe',
+      exhaustStyle: 'dual-carbon',
+      windscreenTint: 'smoke',
+      gripStyle: 'tan-leather',
+      mirrorStyle: 'bar-end',
+    };
+  }
+  if (bike?.archetype === 'superbike') {
+    return {
+      livery: 'apex-wing',
+      exhaustStyle: 'underseat',
+      windscreenTint: 'iridium',
+      gripStyle: 'racing-red',
+      mirrorStyle: 'aero-blade',
+    };
+  }
+  return {
+    livery: 'twin-racing',
+    exhaustStyle: 'twin-chrome',
+    windscreenTint: 'clear',
+    gripStyle: 'classic-black',
+    mirrorStyle: 'oval-chrome',
+  };
+}
+
+export const ENDLESS_TIME_PRESETS: Array<{ id: EndlessTimePreset; label: string }> = [
+  { id: 'auto', label: 'Auto Cycle' },
+  { id: 'dawn', label: 'Dawn' },
+  { id: 'day', label: 'Day' },
+  { id: 'dusk', label: 'Dusk' },
+  { id: 'night', label: 'Night' },
+];
+
+export const ENDLESS_WEATHER_PRESETS: Array<{ id: EndlessWeatherPreset; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'clear', label: 'Clear' },
+  { id: 'rain', label: 'Rain' },
+  { id: 'snow', label: 'Snow' },
+  { id: 'fog', label: 'Mist' },
+];
+
+export const PHOTO_LIGHTING_PRESETS: Array<{ id: PhotoLightingPreset; label: string }> = [
+  { id: 'live', label: 'Live' },
+  { id: 'golden', label: 'Golden' },
+  { id: 'midnight', label: 'Midnight' },
+  { id: 'overcast', label: 'Overcast' },
+  { id: 'noir', label: 'Noir' },
+];
+
+export const RADIO_STATIONS: Array<{ id: RadioStationId; label: string; shortLabel: string }> = [
+  { id: 'off', label: 'Radio Off', shortLabel: 'Off' },
+  { id: 'lofi-dusk', label: 'Lo-Fi Dusk', shortLabel: 'Lo-Fi' },
+  { id: 'synth-horizon', label: 'Synth Horizon', shortLabel: 'Synth' },
+  { id: 'acoustic-rain', label: 'Acoustic Rain', shortLabel: 'Acoustic' },
+];
+
+export const TIRE_COMPOUNDS: Array<{
+  id: TireCompoundId;
+  label: string;
+  detail: string;
+  dryGripMult: number;
+  wetGripMult: number;
+  speedMult: number;
+  accent: string;
+}> = [
+  {
+    id: 'soft',
+    label: 'Soft Slick',
+    detail: 'Peak dry pace · looser in rain',
+    dryGripMult: 1.12,
+    wetGripMult: 0.78,
+    speedMult: 1.045,
+    accent: '#f2944a',
+  },
+  {
+    id: 'balanced',
+    label: 'Sport Road',
+    detail: 'Reliable grip across seasons',
+    dryGripMult: 1.0,
+    wetGripMult: 1.0,
+    speedMult: 1.0,
+    accent: '#f4c96b',
+  },
+  {
+    id: 'wet',
+    label: 'Wet Grooved',
+    detail: 'Carves rain & puddles cleanly',
+    dryGripMult: 0.94,
+    wetGripMult: 1.24,
+    speedMult: 0.975,
+    accent: '#52d6be',
+  },
+];
+
+export function getTireCompound(id: TireCompoundId) {
+  return TIRE_COMPOUNDS.find((t) => t.id === id) ?? TIRE_COMPOUNDS[1];
+}
+
+export const VISOR_TINTS: Array<{ id: VisorTintId; label: string; cssOverlay: string }> = [
+  { id: 'clear', label: 'Clear', cssOverlay: '' },
+  { id: 'smoke', label: 'Smoke', cssOverlay: 'rgba(18, 22, 28, 0.22)' },
+  { id: 'amber', label: 'Amber', cssOverlay: 'rgba(205, 130, 38, 0.14)' },
+  { id: 'iridium', label: 'Iridium', cssOverlay: 'rgba(38, 108, 165, 0.15)' },
+];

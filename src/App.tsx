@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { EndlessCustomModal } from './components/EndlessCustomModal';
 import { GarageModal } from './components/GarageModal';
 import { HudOverlay } from './components/HudOverlay';
+import { JournalModal } from './components/JournalModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
+import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { FinishModal, PauseModal } from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
 import { WorldModal } from './components/WorldModal';
@@ -10,9 +12,11 @@ import {
   CHAMPIONSHIP_STAGES,
   DEFAULT_WORLD,
   MAX_UPGRADE_LEVEL,
+  RADIO_STATIONS,
   createDefaultEndlessPool,
   getBike,
   getDefaultColorsForBike,
+  getDefaultCustomization,
   getDefaultUpgrades,
   getRoad,
   getSeason,
@@ -21,22 +25,41 @@ import {
   getWeather,
 } from './game/catalog';
 import { UiSoundKind } from './game/audio';
-import { HorizonDriftEngine } from './game/engine';
-import { addLeaderboardScore, loadSaveData, persistSaveData } from './game/storage';
+import { HorizonDriftEngine, JournalDiscoveryPayload } from './game/engine';
+import { SharePayload } from './game/landmarks';
+import { addLeaderboardScore, compressGhostSamples, loadSaveData, persistSaveData } from './game/storage';
 import {
   BikeColors,
+  BikeCustomization,
   DifficultyId,
   EndlessCustomPool,
+  EndlessTimePreset,
   EndlessVariant,
+  EndlessWeatherPreset,
   GameMode,
   HudSnapshot,
+  PhotoModeState,
+  RadioStationId,
   SaveData,
   ScreenState,
+  TireCompoundId,
   UpgradeKey,
+  VisorTintId,
   WorldSelection,
 } from './game/types';
 
-type TitleDrawer = 'none' | 'garage' | 'world' | 'leaderboard' | 'endlessCustom';
+type TitleDrawer = 'none' | 'garage' | 'world' | 'journal' | 'leaderboard' | 'endlessCustom';
+
+const DEFAULT_PHOTO_MODE: PhotoModeState = {
+  active: false,
+  yawDeg: 32,
+  pitchDeg: 10,
+  distance: 4.5,
+  fov: 48,
+  blur: 0,
+  lighting: 'live',
+  hideUi: false,
+};
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'endless',
@@ -76,13 +99,17 @@ export default function App() {
   const [mode, setMode] = useState<GameMode>('endless');
   const [endlessVariant, setEndlessVariant] = useState<EndlessVariant>('random');
   const [endlessPool, setEndlessPool] = useState<EndlessCustomPool>(() => createDefaultEndlessPool());
+  const [endlessTimePreset, setEndlessTimePreset] = useState<EndlessTimePreset>('auto');
+  const [endlessWeatherPreset, setEndlessWeatherPreset] = useState<EndlessWeatherPreset>('auto');
   const [difficultyId, setDifficultyId] = useState<DifficultyId>('normal');
+  const [tireCompound, setTireCompound] = useState<TireCompoundId>('balanced');
   const [selectedStageRound, setSelectedStageRound] = useState(1);
   const [world, setWorld] = useState<WorldSelection>({ ...DEFAULT_WORLD });
   const [screenState, setScreenState] = useState<ScreenState>('title');
   const [drawer, setDrawer] = useState<TitleDrawer>('none');
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [finishHud, setFinishHud] = useState<HudSnapshot | null>(null);
+  const [photoMode, setPhotoMode] = useState<PhotoModeState>(DEFAULT_PHOTO_MODE);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [toast, setToast] = useState('');
   const toastTimerRef = useRef<number | null>(null);
@@ -94,7 +121,7 @@ export default function App() {
   }, []);
 
   const playUi = useCallback((kind: UiSoundKind) => {
-    engineRef.current?.playUi(kind);
+    engineRef.current?.playUiSound(kind);
   }, []);
 
   const updateSave = useCallback((updater: (prev: SaveData) => SaveData) => {
@@ -120,6 +147,11 @@ export default function App() {
         };
         if (snapshot.mode === 'competitive') {
           next.championshipPoints = prev.championshipPoints + res.championshipPointsEarned;
+          const totals: Record<string, number> = { ...(prev.championshipSeasonTotals ?? {}) };
+          for (const s of snapshot.standings) {
+            totals[s.name] = (totals[s.name] ?? 0) + s.points;
+          }
+          next.championshipSeasonTotals = totals;
           if (res.position === 1 && snapshot.stageRound === snapshot.totalRounds) {
             next.championshipWins = prev.championshipWins + 1;
           }
@@ -135,6 +167,13 @@ export default function App() {
                 date: new Date().toISOString().slice(0, 10),
               },
             };
+            const samples = engineRef.current?.getRecordedGhostSamples() ?? [];
+            if (samples.length > 2) {
+              next.timeTrialGhosts = {
+                ...prev.timeTrialGhosts,
+                [snapshot.world.terrainId]: compressGhostSamples(samples),
+              };
+            }
           }
         }
         return next;
@@ -152,11 +191,37 @@ export default function App() {
       onHudUpdate: (snapshot) => setHud(snapshot),
       onScreenStateChange: (nextState) => {
         setScreenState(nextState);
+        if (nextState !== 'paused') {
+          setPhotoMode((p) => (p.active ? { ...p, active: false } : p));
+        }
         if (nextState !== 'gameover') {
           setFinishHud(null);
         }
       },
       onRaceFinished: handleRaceFinished,
+      onJournalDiscovery: (payload: JournalDiscoveryPayload) => {
+        updateSave((prev) => {
+          const nextTerrains = payload.terrainId && !prev.discoveredTerrains.includes(payload.terrainId)
+            ? [...prev.discoveredTerrains, payload.terrainId]
+            : prev.discoveredTerrains;
+          const nextRoads = payload.roadId && !prev.discoveredRoads.includes(payload.roadId)
+            ? [...prev.discoveredRoads, payload.roadId]
+            : prev.discoveredRoads;
+          const nextLandmarks = payload.landmarkKind && !prev.discoveredLandmarks.includes(payload.landmarkKind)
+            ? [...prev.discoveredLandmarks, payload.landmarkKind]
+            : prev.discoveredLandmarks;
+          const nextStamps = payload.newStamps?.length
+            ? Array.from(new Set([...prev.routeStamps, ...payload.newStamps]))
+            : prev.routeStamps;
+          return {
+            ...prev,
+            discoveredTerrains: nextTerrains,
+            discoveredRoads: nextRoads,
+            discoveredLandmarks: nextLandmarks,
+            routeStamps: nextStamps,
+          };
+        });
+      },
     });
     engineRef.current = engine;
 
@@ -214,18 +279,78 @@ export default function App() {
     updateSave((prev) => ({ ...prev, muted: !prev.muted }));
   }, [updateSave]);
 
+  const setRadioStation = useCallback(
+    (station: RadioStationId) => {
+      updateSave((prev) => {
+        engineRef.current?.setRadioStation(station);
+        return { ...prev, radioStation: station, radioOn: station !== 'off' };
+      });
+    },
+    [updateSave],
+  );
+
+  const cycleRadioStation = useCallback(() => {
+    const cur = saveRef.current.radioStation ?? (saveRef.current.radioOn ? 'lofi-dusk' : 'off');
+    const idx = RADIO_STATIONS.findIndex((s) => s.id === cur);
+    const next = RADIO_STATIONS[(idx + 1) % RADIO_STATIONS.length].id;
+    setRadioStation(next);
+  }, [setRadioStation]);
+
+  const setVisorTint = useCallback(
+    (tint: VisorTintId) => {
+      updateSave((prev) => ({ ...prev, visorTint: tint }));
+    },
+    [updateSave],
+  );
+
+  const toggleCheckpoints = useCallback(() => {
+    updateSave((prev) => ({ ...prev, checkpointsEnabled: !prev.checkpointsEnabled }));
+  }, [updateSave]);
+
+  const handleImportGhostCode = useCallback(
+    (payload: SharePayload) => {
+      updateSave((prev) => {
+        const prevRec = prev.timeTrialRecords[payload.terrainId];
+        const nextRecords =
+          !prevRec || payload.timeSec < prevRec.bestTimeSec
+            ? {
+                ...prev.timeTrialRecords,
+                [payload.terrainId]: {
+                  bestTimeSec: payload.timeSec,
+                  medal: prevRec?.medal ?? 'bronze',
+                  bikeName: `${payload.bikeName} (${payload.riderName})`,
+                  date: new Date().toISOString().slice(0, 10),
+                },
+              }
+            : prev.timeTrialRecords;
+        const nextGhosts =
+          payload.ghost && payload.ghost.length >= 2
+            ? { ...prev.timeTrialGhosts, [payload.terrainId]: payload.ghost }
+            : prev.timeTrialGhosts;
+        return { ...prev, timeTrialRecords: nextRecords, timeTrialGhosts: nextGhosts };
+      });
+      showToast(`Imported ${payload.riderName}'s record!`);
+    },
+    [showToast, updateSave],
+  );
+
   const startCurrentMode = useCallback(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
     setDrawer('none');
+    setPhotoMode(DEFAULT_PHOTO_MODE);
     engineRef.current?.setGarageMode(false);
     engineRef.current?.startRun({
       mode,
       world,
       stageRound: selectedStageRound,
       difficultyId,
+      tireCompound,
       endlessPool: mode === 'endless' && endlessVariant === 'custom' ? endlessPool : undefined,
+      endlessTimePreset: mode === 'endless' ? endlessTimePreset : 'auto',
+      endlessWeatherPreset: mode === 'endless' ? endlessWeatherPreset : 'auto',
+      scenicTour: mode === 'endless' && endlessVariant === 'scenic-tour',
     });
-  }, [mode, world, selectedStageRound, difficultyId, endlessVariant, endlessPool]);
+  }, [mode, world, selectedStageRound, difficultyId, tireCompound, endlessVariant, endlessPool, endlessTimePreset, endlessWeatherPreset]);
 
   // Global keyboard shortcuts (Title Enter/Space start, F fullscreen, M mute)
   useEffect(() => {
@@ -290,6 +415,7 @@ export default function App() {
       };
     });
     showToast(`${bike.name} unlocked!`);
+    playUi('upgrade');
   };
 
   const handleUpdateColor = (bikeId: string, field: keyof BikeColors, hex: string) => {
@@ -297,12 +423,62 @@ export default function App() {
     updateSave((prev) => {
       const current = prev.bikeColors[bikeId] ?? getDefaultColorsForBike(bike);
       const updated = { ...current, [field]: hex };
-      engineRef.current?.previewBikeAppearance(bikeId, updated);
+      const custom = prev.bikeCustom[bikeId] ?? getDefaultCustomization(bike);
+      engineRef.current?.previewBikeAppearance(bikeId, updated, custom);
       return {
         ...prev,
         bikeColors: { ...prev.bikeColors, [bikeId]: updated },
       };
     });
+  };
+
+  const handleUpdateCustom = <K extends keyof BikeCustomization>(
+    bikeId: string,
+    field: K,
+    value: BikeCustomization[K],
+  ) => {
+    const bike = getBike(bikeId);
+    updateSave((prev) => {
+      const colors = prev.bikeColors[bikeId] ?? getDefaultColorsForBike(bike);
+      const current = prev.bikeCustom[bikeId] ?? getDefaultCustomization(bike);
+      const updated = { ...current, [field]: value };
+      engineRef.current?.previewBikeAppearance(bikeId, colors, updated);
+      return {
+        ...prev,
+        bikeCustom: { ...prev.bikeCustom, [bikeId]: updated },
+      };
+    });
+    playUi('select');
+  };
+
+  const handleEnterPhotoMode = () => {
+    engineRef.current?.enterPhotoMode();
+    engineRef.current?.updatePhotoMode(DEFAULT_PHOTO_MODE);
+    setPhotoMode({ ...DEFAULT_PHOTO_MODE, active: true });
+  };
+
+  const handleUpdatePhotoMode = (partial: Partial<PhotoModeState>) => {
+    setPhotoMode((prev) => {
+      const next = { ...prev, ...partial };
+      engineRef.current?.updatePhotoMode(next);
+      return next;
+    });
+  };
+
+  const handleExitPhotoMode = () => {
+    engineRef.current?.exitPhotoMode();
+    setPhotoMode((prev) => ({ ...prev, active: false, hideUi: false }));
+  };
+
+  const handleCapturePhoto = () => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const dataUrl = eng.capturePhotoDataUrl();
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = `horizon-drift-${Date.now()}.png`;
+    link.click();
+    showToast('Photo saved!');
   };
 
   const handleUpgradePart = (bikeId: string, key: UpgradeKey) => {
@@ -323,6 +499,7 @@ export default function App() {
       };
     });
     showToast(`${bike.name} upgraded`);
+    playUi('upgrade');
   };
 
   const handleSaveEndlessRun = () => {
@@ -365,7 +542,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#18211d]">
+    <div className="relative h-full w-full overflow-hidden bg-[#0b1014]">
       {/* Isolated Full-Viewport WebGL Canvas Container */}
       <div ref={mountRef} className="fixed inset-0 z-0 h-full w-full" />
 
@@ -378,20 +555,34 @@ export default function App() {
           onSelectEndlessVariant={setEndlessVariant}
           endlessPool={endlessPool}
           onOpenEndlessCustom={() => setDrawer('endlessCustom')}
+          endlessTimePreset={endlessTimePreset}
+          onSelectEndlessTimePreset={setEndlessTimePreset}
+          endlessWeatherPreset={endlessWeatherPreset}
+          onSelectEndlessWeatherPreset={setEndlessWeatherPreset}
           difficultyId={difficultyId}
           onSelectDifficulty={setDifficultyId}
+          tireCompound={tireCompound}
+          onSelectTireCompound={(id) => {
+            setTireCompound(id);
+            engineRef.current?.setTireCompound(id);
+          }}
           selectedStageRound={selectedStageRound}
           onSelectStageRound={setSelectedStageRound}
           selectedBikeId={saveData.selectedBikeId}
           world={world}
           credits={saveData.credits}
           muted={saveData.muted}
+          radioStation={saveData.radioStation ?? (saveData.radioOn ? 'lofi-dusk' : 'off')}
+          checkpointsEnabled={saveData.checkpointsEnabled}
           isFullscreen={isFullscreen}
           onToggleMute={toggleMute}
+          onCycleRadio={cycleRadioStation}
+          onToggleCheckpoints={toggleCheckpoints}
           onToggleFullscreen={toggleFullscreen}
           onStart={startCurrentMode}
           onOpenGarage={handleOpenGarage}
           onOpenWorld={() => setDrawer('world')}
+          onOpenJournal={() => setDrawer('journal')}
           onOpenLeaderboard={() => setDrawer('leaderboard')}
           onUiSound={playUi}
         />
@@ -411,9 +602,10 @@ export default function App() {
               mode: 'endless',
               world,
               endlessPool,
+              endlessTimePreset,
+              endlessWeatherPreset,
             });
           }}
-          onUiSound={playUi}
         />
       )}
 
@@ -425,9 +617,9 @@ export default function App() {
           onSelectBike={handleSelectBike}
           onBuyBike={handleBuyBike}
           onUpdateColor={handleUpdateColor}
+          onUpdateCustom={handleUpdateCustom}
           onUpgradePart={handleUpgradePart}
           onRotatePreview={() => engineRef.current?.rotateGarage(0.85)}
-          onUiSound={playUi}
         />
       )}
 
@@ -436,7 +628,13 @@ export default function App() {
           world={world}
           onChange={handleWorldChange}
           onClose={handleCloseDrawer}
-          onUiSound={playUi}
+        />
+      )}
+
+      {screenState === 'title' && drawer === 'journal' && (
+        <JournalModal
+          saveData={saveData}
+          onClose={handleCloseDrawer}
         />
       )}
 
@@ -444,8 +642,8 @@ export default function App() {
         <LeaderboardModal
           saveData={saveData}
           onUpdateRiderName={(name) => updateSave((prev) => ({ ...prev, riderName: name }))}
+          onImportGhostCode={handleImportGhostCode}
           onClose={handleCloseDrawer}
-          onUiSound={playUi}
         />
       )}
 
@@ -453,19 +651,28 @@ export default function App() {
       {screenState === 'playing' && (
         <HudOverlay
           hud={hud}
+          visorTint={saveData.visorTint ?? 'clear'}
           onPause={() => engineRef.current?.pause()}
           onTouchInput={(key, active) => engineRef.current?.setInputState({ [key]: active })}
         />
       )}
 
       {/* Pause Modal */}
-      {screenState === 'paused' && (
+      {screenState === 'paused' && !photoMode.active && (
         <PauseModal
           hud={hud}
           muted={saveData.muted}
+          radioStation={saveData.radioStation ?? (saveData.radioOn ? 'lofi-dusk' : 'off')}
+          visorTint={saveData.visorTint ?? 'clear'}
+          checkpointsEnabled={saveData.checkpointsEnabled}
           isFullscreen={isFullscreen}
           onToggleMute={toggleMute}
+          onSelectRadioStation={setRadioStation}
+          onSelectVisorTint={setVisorTint}
+          onToggleCruiseControl={hud.mode === 'endless' ? () => engineRef.current?.toggleCruiseControl() : undefined}
+          onToggleCheckpoints={toggleCheckpoints}
           onToggleFullscreen={toggleFullscreen}
+          onEnterPhotoMode={handleEnterPhotoMode}
           onResume={() => engineRef.current?.resume()}
           onRestart={() =>
             engineRef.current?.startRun({
@@ -473,7 +680,11 @@ export default function App() {
               world: hud.world,
               stageRound: hud.stageRound,
               difficultyId,
+              tireCompound,
               endlessPool: hud.mode === 'endless' && endlessVariant === 'custom' ? endlessPool : undefined,
+              endlessTimePreset: hud.mode === 'endless' ? endlessTimePreset : 'auto',
+              endlessWeatherPreset: hud.mode === 'endless' ? endlessWeatherPreset : 'auto',
+              scenicTour: hud.mode === 'endless' && endlessVariant === 'scenic-tour',
             })
           }
           onSaveEndless={hud.mode === 'endless' ? handleSaveEndlessRun : undefined}
@@ -482,10 +693,23 @@ export default function App() {
         />
       )}
 
+      {/* Photo Mode Overlay */}
+      {screenState === 'paused' && photoMode.active && (
+        <PhotoModeOverlay
+          photoMode={photoMode}
+          onUpdate={handleUpdatePhotoMode}
+          onReset={() => handleUpdatePhotoMode({ ...DEFAULT_PHOTO_MODE, active: true })}
+          onCapture={handleCapturePhoto}
+          onExit={handleExitPhotoMode}
+          onUiSound={playUi}
+        />
+      )}
+
       {/* Race / Time Trial Finish Modal */}
       {screenState === 'gameover' && finishHud && (
         <FinishModal
           hud={finishHud}
+          seasonTotals={saveData.championshipSeasonTotals}
           onNextOrRetry={handleNextOrRetry}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
           onUiSound={playUi}
@@ -497,7 +721,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-6 left-1/2 z-30 -translate-x-1/2 rounded-xl hud-surface px-4 py-2 text-xs font-medium text-[#f5f0e6]"
+          className="pointer-events-none fixed bottom-6 left-1/2 z-30 -translate-x-1/2 race-chamfer-sm hud-surface border-l-2 border-[#f2944a] px-5 py-2 font-display text-xs font-semibold uppercase tracking-[0.14em] text-white"
         >
           {toast}
         </div>

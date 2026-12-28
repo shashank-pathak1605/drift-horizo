@@ -78,8 +78,15 @@ export interface StepPhysicsParams {
   weather: WeatherDef;
   curveScale: number;
   unlimitedNitro: boolean;
-  strictLaneBounds?: boolean;
   dt: number;
+  /** Optional tighter lateral boundary (e.g. guardrail inside road lanes in race/time-trial modes). */
+  maxLateralOffset?: number;
+}
+
+export interface StepPhysicsResult {
+  hitBoundary: boolean;
+  boundaryDir: number; // -1 left, +1 right, 0 none
+  onCurb: boolean;
 }
 
 export function stepPlayerPhysics({
@@ -90,12 +97,14 @@ export function stepPlayerPhysics({
   weather,
   curveScale,
   unlimitedNitro,
-  strictLaneBounds = false,
   dt,
-}: StepPhysicsParams): void {
+  maxLateralOffset,
+}: StepPhysicsParams): StepPhysicsResult {
+  const result: StepPhysicsResult = { hitBoundary: false, boundaryDir: 0, onCurb: false };
   const safeDt = Math.min(Math.max(dt, 0), 0.05);
-  if (safeDt <= 0) return;
+  if (safeDt <= 0) return result;
 
+  const limitOffset = Math.max(1.8, maxLateralOffset ?? MAX_LATERAL_OFFSET);
   const steerInput = (input.right ? 1 : 0) - (input.left ? 1 : 0);
 
   // Nitro state
@@ -113,22 +122,25 @@ export function stepPlayerPhysics({
   }
 
   // Grip combines bike tires, road surface, and weather condition
-  const laneEdgeLimit = strictLaneBounds ? ROAD_HALF_WIDTH - 0.58 : MAX_LATERAL_OFFSET;
-  const offRoadThreshold = strictLaneBounds ? ROAD_HALF_WIDTH - 0.92 : ROAD_HALF_WIDTH - 0.35;
-  const offRoad = Math.abs(state.laneOffset) > offRoadThreshold;
+  const offRoad = Math.abs(state.laneOffset) > ROAD_HALF_WIDTH - 0.35;
   state.offRoad = offRoad;
+  const curbZone = Math.abs(state.laneOffset) > Math.max(1.2, limitOffset - 0.45);
+  result.onCurb = curbZone;
+
   const combinedGrip = Math.min(
     1.25,
-    Math.max(0.55, stats.grip * road.grip * weather.gripMult * (offRoad ? 0.72 : 1.0)),
+    Math.max(0.55, stats.grip * road.grip * weather.gripMult * (offRoad ? 0.78 : 1.0)),
   );
 
   // Longitudinal speed (auto-throttle keeps simple Left/Right + Space controls exhilarating)
-  const offRoadSpeedPenalty = offRoad ? (strictLaneBounds ? 0.68 : 0.78) : 1.0;
+  const offRoadSpeedPenalty = offRoad ? 0.78 : 1.0;
+  const curbSpeedPenalty = curbZone ? 0.94 : 1.0;
   const curveDrag = 1 - Math.min(0.14, Math.abs(roadCurvature(state.distance, curveScale)) * 3.5);
   const targetMaxSpeed =
     stats.topSpeed *
     road.speedMult *
     offRoadSpeedPenalty *
+    curbSpeedPenalty *
     curveDrag *
     (state.nitroActive ? stats.nitroPower : 1.0);
 
@@ -158,12 +170,17 @@ export function stepPlayerPhysics({
   state.lateralVel = dampValue(state.lateralVel, targetLatVel + curveForce * 0.3, latResponse, safeDt);
   state.laneOffset += state.lateralVel * safeDt;
 
-  // Hard paved-lane guardrail clamp in racing modes (blocks driving off-lane to dodge hazards)
-  if (Math.abs(state.laneOffset) > laneEdgeLimit) {
-    state.laneOffset = Math.sign(state.laneOffset) * laneEdgeLimit;
-    state.lateralVel *= strictLaneBounds ? -0.32 : -0.22;
-    state.speed = Math.max(10, state.speed * (strictLaneBounds ? 0.92 : 0.96));
-    state.offRoad = true;
+  // Hard lane guardrail / curb containment in competitive modes, soft shoulder cushion in endless
+  if (Math.abs(state.laneOffset) > limitOffset) {
+    const dir = Math.sign(state.laneOffset);
+    const impactingOutward = state.lateralVel * dir > 0.8;
+    state.laneOffset = dir * limitOffset;
+    state.lateralVel = -dir * Math.min(3.2, Math.abs(state.lateralVel) * 0.36);
+    if (impactingOutward) {
+      state.speed = Math.max(10, state.speed * 0.94);
+      result.hitBoundary = true;
+      result.boundaryDir = dir;
+    }
   }
 
   // Forward travel
@@ -183,6 +200,8 @@ export function stepPlayerPhysics({
   // Pitch tilt: nose lifts slightly on nitro boost, dips gently on brake
   const targetPitch = state.nitroActive ? 0.085 : input.brake ? -0.065 : 0.012;
   state.pitchAngle = dampValue(state.pitchAngle, targetPitch, 8, safeDt);
+
+  return result;
 }
 
 export function stepAiRacers(

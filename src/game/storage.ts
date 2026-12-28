@@ -1,5 +1,5 @@
-import { BIKES, getDefaultColorsForBike, getDefaultUpgrades } from './catalog';
-import { LeaderboardEntry, SaveData } from './types';
+import { BIKES, getDefaultColorsForBike, getDefaultCustomization, getDefaultUpgrades } from './catalog';
+import { GhostSample, LeaderboardEntry, SaveData } from './types';
 
 const STORAGE_KEY = 'horizon_drift_save_v1';
 
@@ -53,9 +53,11 @@ export const SEEDED_LEADERBOARD: LeaderboardEntry[] = [
 export function createDefaultSaveData(): SaveData {
   const bikeColors: SaveData['bikeColors'] = {};
   const bikeUpgrades: SaveData['bikeUpgrades'] = {};
+  const bikeCustom: SaveData['bikeCustom'] = {};
   for (const bike of BIKES) {
     bikeColors[bike.id] = getDefaultColorsForBike(bike);
     bikeUpgrades[bike.id] = getDefaultUpgrades();
+    bikeCustom[bike.id] = getDefaultCustomization(bike);
   }
   return {
     credits: 650, // starter coins so players can customize & upgrade right away in modes 2 & 3
@@ -63,12 +65,23 @@ export function createDefaultSaveData(): SaveData {
     selectedBikeId: BIKES[0].id,
     bikeColors,
     bikeUpgrades,
+    bikeCustom,
     unlockedBikes: ['horizon-650', 'meadow-500'],
     endlessLeaderboard: [...SEEDED_LEADERBOARD],
     timeTrialRecords: {},
+    timeTrialGhosts: {},
     championshipPoints: 0,
     championshipWins: 0,
+    championshipSeasonTotals: {},
+    discoveredTerrains: ['alpine-meadow'],
+    discoveredRoads: ['smooth-asphalt'],
+    discoveredLandmarks: [],
+    routeStamps: [],
     muted: false,
+    radioOn: false,
+    radioStation: 'off',
+    visorTint: 'clear',
+    checkpointsEnabled: true,
   };
 }
 
@@ -87,6 +100,15 @@ export function loadSaveData(): SaveData {
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     const mergedColors = { ...fallback.bikeColors, ...(parsed.bikeColors ?? {}) };
     const mergedUpgrades = { ...fallback.bikeUpgrades, ...(parsed.bikeUpgrades ?? {}) };
+    const mergedCustom = { ...fallback.bikeCustom };
+    if (parsed.bikeCustom && typeof parsed.bikeCustom === 'object') {
+      for (const bike of BIKES) {
+        const saved = parsed.bikeCustom[bike.id];
+        if (saved && typeof saved === 'object') {
+          mergedCustom[bike.id] = { ...fallback.bikeCustom[bike.id], ...saved };
+        }
+      }
+    }
     return {
       credits: typeof parsed.credits === 'number' ? parsed.credits : fallback.credits,
       riderName: typeof parsed.riderName === 'string' && parsed.riderName.trim() ? parsed.riderName.trim() : fallback.riderName,
@@ -95,6 +117,7 @@ export function loadSaveData(): SaveData {
         : fallback.selectedBikeId,
       bikeColors: mergedColors,
       bikeUpgrades: mergedUpgrades,
+      bikeCustom: mergedCustom,
       unlockedBikes: Array.isArray(parsed.unlockedBikes) && parsed.unlockedBikes.length > 0
         ? Array.from(new Set(['horizon-650', 'meadow-500', ...parsed.unlockedBikes]))
         : fallback.unlockedBikes,
@@ -102,9 +125,44 @@ export function loadSaveData(): SaveData {
         ? sortLeaderboard(parsed.endlessLeaderboard)
         : fallback.endlessLeaderboard,
       timeTrialRecords: parsed.timeTrialRecords ?? {},
+      timeTrialGhosts: parsed.timeTrialGhosts && typeof parsed.timeTrialGhosts === 'object' ? parsed.timeTrialGhosts : {},
       championshipPoints: typeof parsed.championshipPoints === 'number' ? parsed.championshipPoints : 0,
       championshipWins: typeof parsed.championshipWins === 'number' ? parsed.championshipWins : 0,
+      championshipSeasonTotals:
+        parsed.championshipSeasonTotals && typeof parsed.championshipSeasonTotals === 'object'
+          ? parsed.championshipSeasonTotals
+          : {},
+      discoveredTerrains: Array.isArray(parsed.discoveredTerrains)
+        ? Array.from(new Set(parsed.discoveredTerrains))
+        : fallback.discoveredTerrains,
+      discoveredRoads: Array.isArray(parsed.discoveredRoads)
+        ? Array.from(new Set(parsed.discoveredRoads))
+        : fallback.discoveredRoads,
+      discoveredLandmarks: Array.isArray(parsed.discoveredLandmarks)
+        ? Array.from(new Set(parsed.discoveredLandmarks))
+        : [],
+      routeStamps: Array.isArray(parsed.routeStamps)
+        ? Array.from(new Set(parsed.routeStamps))
+        : [],
       muted: Boolean(parsed.muted),
+      radioOn: Boolean(parsed.radioOn),
+      radioStation:
+        parsed.radioStation === 'lofi-dusk' ||
+        parsed.radioStation === 'synth-horizon' ||
+        parsed.radioStation === 'acoustic-rain' ||
+        parsed.radioStation === 'off'
+          ? parsed.radioStation
+          : parsed.radioOn
+            ? 'lofi-dusk'
+            : 'off',
+      visorTint:
+        parsed.visorTint === 'smoke' ||
+        parsed.visorTint === 'amber' ||
+        parsed.visorTint === 'iridium' ||
+        parsed.visorTint === 'clear'
+          ? parsed.visorTint
+          : 'clear',
+      checkpointsEnabled: typeof parsed.checkpointsEnabled === 'boolean' ? parsed.checkpointsEnabled : true,
     };
   } catch {
     return fallback;
@@ -132,4 +190,27 @@ export function addLeaderboardScore(
   };
   const entries = sortLeaderboard([...existing, newEntry]);
   return { entries, isNewBest: entry.distanceMeters > prevBest };
+}
+
+export function compressGhostSamples(samples: GhostSample[], maxSamples = 420): GhostSample[] {
+  if (samples.length <= maxSamples) {
+    return samples.map((s) => ({
+      t: Math.round(s.t * 100) / 100,
+      d: Math.round(s.d * 10) / 10,
+      x: Math.round(s.x * 100) / 100,
+      l: Math.round(s.l * 1000) / 1000,
+    }));
+  }
+  const step = samples.length / maxSamples;
+  const out: GhostSample[] = [];
+  for (let i = 0; i < maxSamples; i++) {
+    const s = samples[Math.min(samples.length - 1, Math.floor(i * step))];
+    out.push({
+      t: Math.round(s.t * 100) / 100,
+      d: Math.round(s.d * 10) / 10,
+      x: Math.round(s.x * 100) / 100,
+      l: Math.round(s.l * 1000) / 1000,
+    });
+  }
+  return out;
 }

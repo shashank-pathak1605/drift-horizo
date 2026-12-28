@@ -458,3 +458,244 @@ export function createFinishGantry(bannerTexture: THREE.CanvasTexture, roadHalfW
 
   return group;
 }
+
+export type LandmarkKind = 'lighthouse' | 'bridge' | 'windmill' | 'cabin';
+
+export interface LandmarkInstance {
+  kind: LandmarkKind;
+  group: THREE.Group;
+  rotor?: THREE.Object3D;
+  glowMat?: THREE.MeshStandardMaterial;
+}
+
+export function createLandmark(kind: LandmarkKind): LandmarkInstance {
+  const group = new THREE.Group();
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8e8982, roughness: 0.92, metalness: 0.04 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xebe6dc, roughness: 0.72, metalness: 0.05 });
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xba483a, roughness: 0.62, metalness: 0.08 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6e4b34, roughness: 0.88, metalness: 0.02 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x3b4950, roughness: 0.8, metalness: 0.12 });
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: 0xffe4a1,
+    emissive: new THREE.Color(0xffc864),
+    emissiveIntensity: 0.25,
+    roughness: 0.3,
+  });
+
+  if (kind === 'lighthouse') {
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 4.4, 2.2, 10), stoneMat);
+    base.position.y = 1.1;
+    group.add(base);
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 2.6, 17, 12), whiteMat);
+    tower.position.y = 10.6;
+    group.add(tower);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(1.88, 2.15, 4.2, 12), redMat);
+    band.position.y = 11.4;
+    group.add(band);
+    const lamp = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, 2.1, 10), glowMat);
+    lamp.position.y = 20.0;
+    group.add(lamp);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(1.75, 2.8, 10), redMat);
+    cap.position.y = 22.4;
+    group.add(cap);
+    return { kind, group, glowMat };
+  }
+
+  if (kind === 'windmill') {
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 3.0, 14, 10), whiteMat);
+    tower.position.y = 7.0;
+    group.add(tower);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.85, 2.4, 10), woodMat);
+    roof.position.y = 15.1;
+    group.add(roof);
+    const rotor = new THREE.Group();
+    rotor.position.set(0, 13.0, 1.85);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.55, 8), woodMat);
+    hub.rotation.x = Math.PI / 2;
+    rotor.add(hub);
+    for (let i = 0; i < 4; i++) {
+      const arm = new THREE.Group();
+      arm.rotation.z = (i * Math.PI) / 2;
+      const spar = new THREE.Mesh(new THREE.BoxGeometry(0.26, 7.6, 0.16), woodMat);
+      spar.position.y = 3.8;
+      arm.add(spar);
+      const sail = new THREE.Mesh(new THREE.BoxGeometry(1.35, 6.2, 0.06), whiteMat);
+      sail.position.set(0.68, 4.3, 0.08);
+      arm.add(sail);
+      rotor.add(arm);
+    }
+    group.add(rotor);
+    return { kind, group, rotor };
+  }
+
+  if (kind === 'bridge') {
+    // Distant scenic arched stone aqueduct silhouette
+    for (let i = -2; i <= 2; i++) {
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, 10.5, 2.8), stoneMat);
+      pier.position.set(i * 9.0, 5.25, 0);
+      group.add(pier);
+      if (i < 2) {
+        const arch = new THREE.Mesh(new THREE.TorusGeometry(4.5, 1.1, 6, 12, Math.PI), stoneMat);
+        arch.position.set(i * 9.0 + 4.5, 7.2, 0);
+        group.add(arch);
+      }
+    }
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(40, 1.8, 3.2), stoneMat);
+    deck.position.y = 11.4;
+    group.add(deck);
+    return { kind, group };
+  }
+
+  // Alpine cabin with cozy glowing windows
+  const body = new THREE.Mesh(new THREE.BoxGeometry(7.2, 4.2, 5.4), woodMat);
+  body.position.y = 2.1;
+  group.add(body);
+  const roofL = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.45, 3.9), roofMat);
+  roofL.position.set(0, 5.15, 1.45);
+  roofL.rotation.x = 0.52;
+  group.add(roofL);
+  const roofR = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.45, 3.9), roofMat);
+  roofR.position.set(0, 5.15, -1.45);
+  roofR.rotation.x = -0.52;
+  group.add(roofR);
+  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.9, 3.2, 0.9), stoneMat);
+  chimney.position.set(2.2, 6.2, -0.8);
+  group.add(chimney);
+  for (const wx of [-1.8, 1.8]) {
+    const win = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.05), glowMat);
+    win.position.set(wx, 2.35, 2.72);
+    group.add(win);
+  }
+  return { kind, group, glowMat };
+}
+
+export interface TunnelInstance {
+  group: THREE.Group;
+  lightMats: THREE.MeshBasicMaterial[];
+  length: number;
+}
+
+export function createTunnelSegment(roadHalfWidth: number, length = 76): TunnelInstance {
+  const group = new THREE.Group();
+  const radius = roadHalfWidth + 2.6;
+  const shellGeo = new THREE.CylinderGeometry(radius, radius, length, 20, 1, true, 0, Math.PI);
+  shellGeo.rotateZ(Math.PI / 2);
+  shellGeo.rotateY(Math.PI / 2);
+  const shellMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3d40,
+    roughness: 0.9,
+    metalness: 0.08,
+    side: THREE.DoubleSide,
+  });
+  const shell = new THREE.Mesh(shellGeo, shellMat);
+  shell.position.y = 0.0;
+  group.add(shell);
+
+  // Thick stone entry & exit arch portals
+  const portalMat = new THREE.MeshStandardMaterial({ color: 0x5d5b57, roughness: 0.88, metalness: 0.06 });
+  for (const zSign of [-1, 1]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(radius + 0.35, 0.85, 8, 20, Math.PI), portalMat);
+    ring.position.set(0, 0, zSign * (length * 0.5));
+    group.add(ring);
+  }
+
+  // Warm overhead amber tunnel strip lights
+  const lightMats: THREE.MeshBasicMaterial[] = [];
+  const lampCount = 7;
+  for (let i = 0; i < lampCount; i++) {
+    const z = -length * 0.42 + (i / (lampCount - 1)) * (length * 0.84);
+    const lMat = new THREE.MeshBasicMaterial({ color: 0xffd280, toneMapped: false });
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.14, 2.2), lMat);
+    strip.position.set(0, radius - 0.35, z);
+    group.add(strip);
+    lightMats.push(lMat);
+  }
+
+  return { group, lightMats, length };
+}
+
+export function createOverheadSign(roadHalfWidth: number): {
+  group: THREE.Group;
+  updateLabel: (title: string, subtitle: string) => void;
+} {
+  const group = new THREE.Group();
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x626b70, roughness: 0.55, metalness: 0.65 });
+  const span = roadHalfWidth * 2 + 2.8;
+
+  for (const side of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 6.6, 8), steelMat);
+    post.position.set(side * (span * 0.5), 3.3, 0);
+    group.add(post);
+  }
+  const truss = new THREE.Mesh(new THREE.BoxGeometry(span + 0.4, 0.32, 0.32), steelMat);
+  truss.position.set(0, 6.2, 0);
+  group.add(truss);
+
+  let canvas: HTMLCanvasElement | null = null;
+  let ctx: CanvasRenderingContext2D | null = null;
+  let tex: THREE.CanvasTexture | null = null;
+  if (typeof document !== 'undefined') {
+    canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    ctx = canvas.getContext('2d');
+    tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
+  const boardMat = new THREE.MeshStandardMaterial({
+    map: tex ?? undefined,
+    color: 0xffffff,
+    roughness: 0.48,
+    metalness: 0.12,
+  });
+  const board = new THREE.Mesh(new THREE.BoxGeometry(6.8, 1.55, 0.18), boardMat);
+  board.position.set(0, 5.75, 0.14);
+  group.add(board);
+
+  const updateLabel = (title: string, subtitle: string) => {
+    if (!ctx || !tex || !canvas) return;
+    ctx.fillStyle = '#144234';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#e9f0ec';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f4f7f5';
+    ctx.font = '700 40px "Chakra Petch", sans-serif';
+    ctx.fillText(title.toUpperCase(), canvas.width * 0.5, 48);
+    ctx.fillStyle = '#b9dcd0';
+    ctx.font = '600 24px "JetBrains Mono", monospace';
+    ctx.fillText(subtitle.toUpperCase(), canvas.width * 0.5, 90);
+    tex.needsUpdate = true;
+  };
+  updateLabel('HORIZON PASS', 'NEXT SECTOR');
+
+  return { group, updateLabel };
+}
+
+export function createStreetLampParts(): {
+  poleGeo: THREE.BufferGeometry;
+  bulbGeo: THREE.BufferGeometry;
+} {
+  const stem = new THREE.CylinderGeometry(0.065, 0.11, 5.4, 6);
+  stem.translate(0, 2.7, 0);
+  const arm = new THREE.BoxGeometry(1.45, 0.1, 0.1);
+  arm.translate(0.66, 5.38, 0);
+  const head = new THREE.BoxGeometry(0.46, 0.14, 0.28);
+  head.translate(1.26, 5.26, 0);
+
+  const bulbGeo = new THREE.SphereGeometry(0.16, 8, 6);
+  bulbGeo.translate(1.26, 5.14, 0);
+  return { poleGeo: mergeNormalized([stem, arm, head]), bulbGeo };
+}
+
+export function createBirdGeometry(): THREE.BufferGeometry {
+  const lw = new THREE.BoxGeometry(0.9, 0.05, 0.24);
+  lw.rotateZ(0.28);
+  lw.translate(-0.4, 0.12, 0);
+  const rw = new THREE.BoxGeometry(0.9, 0.05, 0.24);
+  rw.rotateZ(-0.28);
+  rw.translate(0.4, 0.12, 0);
+  return mergeNormalized([lw, rw]);
+}

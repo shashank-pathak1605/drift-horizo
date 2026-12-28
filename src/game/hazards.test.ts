@@ -3,12 +3,14 @@ import test from 'node:test';
 import { getDifficulty } from './catalog';
 import { checkHazardCollision, generateRaceHazards } from './hazards';
 
-test('generateRaceHazards keeps launch and finish safe and scales with difficulty', () => {
+test('generateRaceHazards keeps launch and finish safe and scales reasonably with difficulty', () => {
   const easy = generateRaceHazards(1200, getDifficulty('easy'), 7);
   const unfair = generateRaceHazards(1200, getDifficulty('unfair'), 7);
+  const fullUnfair = generateRaceHazards(2400, getDifficulty('unfair'), 7);
 
   assert.ok(easy.length > 0);
-  assert.ok(unfair.length > easy.length, 'unfair should spawn substantially more hazards than easy');
+  assert.ok(unfair.length > easy.length, 'unfair should spawn more hazards than easy');
+  assert.ok(fullUnfair.length <= 95, `unfair hazard count should be reduced and readable, got ${fullUnfair.length}`);
   for (const h of unfair) {
     assert.ok(h.distance >= 36 && h.distance <= 1155);
   }
